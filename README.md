@@ -5,3 +5,132 @@
 - 前端：`apps/web`（Vue 3 + Vite + TypeScript + Element Plus）
 - 后端：`apps/api`（NestJS + TypeScript + Prisma + PostgreSQL）
 - 部署：Docker Compose（web / api / postgres）
+
+## 技术栈
+
+- 包管理：pnpm workspace（`apps/*`、`packages/*`）
+- 前端：Vue 3、Vite、TypeScript、Element Plus、Pinia、Vue Router、Axios
+- 后端：NestJS、TypeScript、Prisma、PostgreSQL
+- 共享类型：`@procure-sync/shared`（仅编译期 DTO）
+- 容器：Docker Compose（postgres / api / web，web 由 Nginx 托管）
+
+## 目录结构
+
+```
+procure-sync/
+  apps/
+    web/                 前端应用
+      src/api/           Axios 实例、拦截器与接口封装
+      src/layouts/       主布局（侧边栏 + 顶栏）
+      src/router/        路由表与登录守卫
+      src/stores/        Pinia 状态
+      src/views/         登录页、工作台、404 与各业务占位页
+    api/                 后端应用
+      prisma/            schema 与初始迁移
+      src/health/        健康检查（GET /api/health）
+      src/modules/       auth、users、suppliers、materials 等业务模块
+      src/prisma/        PrismaService 全局模块
+  packages/
+    shared/              前后端共享 DTO 类型
+  docker-compose.yml     postgres / api / web 编排
+  pnpm-workspace.yaml    工作区声明
+  .env.example           环境变量样例
+```
+
+## 环境要求
+
+- Node.js >= 20（推荐 22 LTS）
+- pnpm >= 9（仓库声明 `pnpm@11.27.1`，可用 `corepack enable` 对齐）
+- PostgreSQL 16（本地或 Docker）
+
+网络受限时可使用镜像：npm 配置为 `https://registry.npmmirror.com`（已写入 `.npmrc`），git 操作可追加 `-c http.proxy=http://127.0.0.1:7890`。
+
+## 本地启动
+
+1. 安装依赖：
+
+   ```bash
+   pnpm install
+   ```
+
+2. 准备环境变量（不要提交 `.env`）：
+
+   ```bash
+   cp .env.example apps/api/.env
+   ```
+
+   如不使用 Docker，请把 `apps/api/.env` 中的 `DATABASE_URL` 指向本机 PostgreSQL。
+
+3. 启动数据库（可只用 Docker 起 postgres）：
+
+   ```bash
+   docker compose up -d postgres
+   pnpm db:migrate
+   ```
+
+4. 同时启动前后端：
+
+   ```bash
+   pnpm dev
+   ```
+
+   - 前端：http://localhost:5173
+   - 后端：http://localhost:3000/api
+   - 健康检查：http://localhost:3000/api/health
+
+   前后端也可分开启动：`pnpm --filter api dev`、`pnpm --filter web dev`。
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `DATABASE_URL` | `postgresql://procure:procure@localhost:5432/procure_sync?schema=public` | Prisma 数据库连接串 |
+| `PORT` | `3000` | API 监听端口 |
+| `JWT_SECRET` | `change-me-in-production` | JWT 密钥，部署前必须修改 |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `procure` / `procure` / `procure_sync` | Compose 中 PostgreSQL 初始化参数 |
+| `POSTGRES_PORT` | `5432` | 宿主机映射的 PostgreSQL 端口 |
+| `API_PORT` / `WEB_PORT` | `3000` / `8080` | Compose 中 API 与 Web 的宿主机端口 |
+| `VITE_API_BASE_URL` | `/api` | 前端请求前缀 |
+
+## Docker Compose 启动
+
+```bash
+cp .env.example .env
+docker compose up --build -d
+```
+
+- Web：http://localhost:8080
+- API：http://localhost:3000/api
+- API 容器启动时会先执行 `prisma migrate deploy`，再启动服务。
+- 仅校验配置：`docker compose config`
+
+## 构建与检查
+
+```bash
+pnpm install
+pnpm --filter web build
+pnpm --filter api build
+pnpm lint
+pnpm build
+```
+
+## 数据库迁移
+
+```bash
+pnpm --filter api db:migrate        # 应用已有迁移
+pnpm --filter api db:migrate:dev    # 开发环境生成新迁移
+pnpm --filter api db:studio         # 打开 Prisma Studio
+```
+
+初始迁移已包含 `users`、`roles`、`suppliers`、`materials`、`purchase_requests`、`purchase_request_items`、`approval_records`、`stock_movements` 八张表。
+
+## 待实现的业务模块
+
+当前所有业务接口均为占位实现，后续需要依次补齐：
+
+- 认证与权限：JWT 登录、刷新令牌、角色权限校验
+- 供应商：档案 CRUD、准入与状态流转
+- 物料：主数据 CRUD、分类与安全库存预警
+- 采购申请：明细编辑、提交、撤回与单号生成
+- 审批中心：审批流配置、待办与审批记录
+- 订单与库存：订单生成、到货入库、库存流水与结存

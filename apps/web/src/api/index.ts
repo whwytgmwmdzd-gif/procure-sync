@@ -1,0 +1,15 @@
+import type { LoginRequestDto, LoginResponseDto } from '@procure-sync/shared'
+
+import { get, post } from './request'
+
+/** 认证相关接口 */
+export const authApi = {
+  /** 账号登录 */
+  login: (payload: LoginRequestDto) => post<LoginResponseDto>('/auth/login', payload)
+}
+
+/** 健康检查接口 */
+export const healthApi = {
+  /** 查询服务与数据库状态 */
+  check: () => get<{ status: string; database: string }>('/health')
+}

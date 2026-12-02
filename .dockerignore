@@ -1,0 +1,13 @@
+# 避免把本机依赖、构建产物与敏感配置带入镜像构建上下文
+node_modules
+**/node_modules
+dist
+**/dist
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+*.log
+coverage
+.pnpm-store

@@ -1,0 +1,2 @@
+# Prisma 迁移锁文件，请勿手动修改
+provider = "postgresql"

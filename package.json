@@ -1,0 +1,17 @@
+{
+  "name": "procure-sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "采购协同管理系统 monorepo",
+  "packageManager": "pnpm@11.27.1",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "pnpm -r --parallel --stream dev",
+    "build": "pnpm -r build",
+    "lint": "pnpm -r lint",
+    "db:migrate": "pnpm --filter api db:migrate",
+    "db:studio": "pnpm --filter api db:studio"
+  }
+}

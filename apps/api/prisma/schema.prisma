@@ -1,0 +1,151 @@
+// Prisma schema：采购协同管理系统数据库模型
+// 表名统一使用 snake_case，字段在 TypeScript 中保持 camelCase
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// 角色
+model Role {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique
+  name        String
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  users       User[]
+
+  @@map("roles")
+}
+
+/// 用户
+model User {
+  id                 String              @id @default(uuid()) @db.Uuid
+  username           String              @unique
+  passwordHash       String              @map("password_hash")
+  displayName        String              @map("display_name")
+  roleId             String              @map("role_id") @db.Uuid
+  status             String              @default("enabled")
+  createdAt          DateTime            @default(now()) @map("created_at")
+  updatedAt          DateTime            @updatedAt @map("updated_at")
+  role               Role                @relation(fields: [roleId], references: [id])
+  purchaseRequests   PurchaseRequest[]
+  approvalRecords    ApprovalRecord[]
+
+  @@index([roleId])
+  @@map("users")
+}
+
+/// 供应商
+model Supplier {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique
+  name        String
+  contactName String?  @map("contact_name")
+  contactPhone String? @map("contact_phone")
+  email       String?
+  address     String?
+  status      String   @default("enabled")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("suppliers")
+}
+
+/// 物料主数据
+model Material {
+  id          String          @id @default(uuid()) @db.Uuid
+  code        String          @unique
+  name        String
+  spec        String?
+  unit        String
+  category    String?
+  safetyStock Decimal?        @map("safety_stock") @db.Decimal(18, 4)
+  status      String          @default("enabled")
+  createdAt   DateTime        @default(now()) @map("created_at")
+  updatedAt   DateTime        @updatedAt @map("updated_at")
+  requestItems PurchaseRequestItem[]
+  stockMovements StockMovement[]
+
+  @@map("materials")
+}
+
+/// 采购申请
+model PurchaseRequest {
+  id          String               @id @default(uuid()) @db.Uuid
+  requestNo   String               @unique @map("request_no")
+  title       String
+  applicantId String               @map("applicant_id") @db.Uuid
+  department  String?
+  reason      String?
+  status      String               @default("draft")
+  totalAmount Decimal              @default(0) @map("total_amount") @db.Decimal(18, 2)
+  submittedAt DateTime?            @map("submitted_at")
+  createdAt   DateTime             @default(now()) @map("created_at")
+  updatedAt   DateTime             @updatedAt @map("updated_at")
+  applicant   User                 @relation(fields: [applicantId], references: [id])
+  items       PurchaseRequestItem[]
+  approvals   ApprovalRecord[]
+
+  @@index([applicantId])
+  @@index([status])
+  @@map("purchase_requests")
+}
+
+/// 采购申请明细
+model PurchaseRequestItem {
+  id         String          @id @default(uuid()) @db.Uuid
+  requestId  String          @map("request_id") @db.Uuid
+  materialId String          @map("material_id") @db.Uuid
+  quantity   Decimal         @db.Decimal(18, 4)
+  unitPrice  Decimal         @default(0) @map("unit_price") @db.Decimal(18, 4)
+  amount     Decimal         @default(0) @db.Decimal(18, 2)
+  remark     String?
+  createdAt  DateTime        @default(now()) @map("created_at")
+  updatedAt  DateTime        @updatedAt @map("updated_at")
+  request    PurchaseRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  material   Material        @relation(fields: [materialId], references: [id])
+
+  @@index([requestId])
+  @@index([materialId])
+  @@map("purchase_request_items")
+}
+
+/// 审批记录
+model ApprovalRecord {
+  id         String          @id @default(uuid()) @db.Uuid
+  requestId  String          @map("request_id") @db.Uuid
+  approverId String          @map("approver_id") @db.Uuid
+  step       Int             @default(1)
+  action     String
+  comment    String?
+  createdAt  DateTime        @default(now()) @map("created_at")
+  request    PurchaseRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  approver   User            @relation(fields: [approverId], references: [id])
+
+  @@index([requestId])
+  @@index([approverId])
+  @@map("approval_records")
+}
+
+/// 库存流水
+model StockMovement {
+  id          String   @id @default(uuid()) @db.Uuid
+  materialId  String   @map("material_id") @db.Uuid
+  type        String
+  quantity    Decimal  @db.Decimal(18, 4)
+  referenceNo String?  @map("reference_no")
+  operatorId  String?  @map("operator_id") @db.Uuid
+  remark      String?
+  createdAt   DateTime @default(now()) @map("created_at")
+  material    Material @relation(fields: [materialId], references: [id])
+
+  @@index([materialId])
+  @@index([type])
+  @@map("stock_movements")
+}

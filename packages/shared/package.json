@@ -1,0 +1,18 @@
+{
+  "name": "@procure-sync/shared",
+  "version": "0.1.0",
+  "private": true,
+  "description": "前后端共享的 DTO 与类型定义",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts"
+    }
+  },
+  "scripts": {
+    "lint": "tsc --noEmit --skipLibCheck src/index.d.ts"
+  },
+  "devDependencies": {
+    "typescript": "5.7.3"
+  }
+}
