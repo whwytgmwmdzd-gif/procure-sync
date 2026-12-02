@@ -86,9 +86,9 @@ packages/shared     前后端共享的 DTO 类型（仅类型，不含运行时�
 - 审查修改：Prisma 不在启动时强制连接，避免数据库不可用导致进程崩溃；健康检查改为返回 `degraded/down`，实测数据库正常时返回 `ok/up`。
 
 ### 认证 auth
-- 任务拆分：只保留登录路由、登录 DTO 与占位服务，不引入 JWT 依赖。
-- AI 生成：`auth.controller.ts`、`auth.service.ts`、`dto/login.dto.ts` 与模块声明。
-- 审查修改：给共享 `LoginResponseDto` 补充 `message` 字段，占位服务明确返回“认证逻辑待实现”，不伪装成真实登录。
+- 任务拆分：先保留登录路由与 DTO，再接入数据库用户查询、bcrypt 密码校验与初始管理员种子，最后联调前端登录。
+- AI 生成：`auth.service.ts` 的数据库校验逻辑、`prisma/seed.ts`、`ADMIN_*` 环境变量与前端真实登录调用。
+- 审查修改：前端响应封装原先只支持 `{ code, data }`，补充原始数据兼容；种子使用 upsert，已存在的管理员不重置密码，避免重复启动覆盖密码。
 
 ### 用户 users
 - 任务拆分：按列表、详情、创建三个路由占位，服务只返回空分页或占位对象。

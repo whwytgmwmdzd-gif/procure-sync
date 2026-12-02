@@ -1,4 +1,4 @@
-import type { LoginRequestDto, UserDto } from '@procure-sync/shared'
+import type { UserDto } from '@procure-sync/shared'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
@@ -38,23 +38,6 @@ export const useUserStore = defineStore('user', () => {
     }
   }
 
-  /**
-   * 登录：当前为占位实现，待认证模块接通后调用真实接口
-   * @param payload 登录参数
-   */
-  async function login(payload: LoginRequestDto): Promise<void> {
-    const placeholderUser: UserDto = {
-      id: 'placeholder',
-      username: payload.username,
-      displayName: payload.username,
-      roleId: 'placeholder',
-      status: 'enabled',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    }
-    setSession('placeholder-token', placeholderUser)
-  }
-
   /** 退出登录并清空本地会话 */
   function logout(): void {
     token.value = ''
@@ -63,5 +46,5 @@ export const useUserStore = defineStore('user', () => {
     localStorage.removeItem(USER_KEY)
   }
 
-  return { token, user, isLoggedIn, login, logout }
+  return { token, user, isLoggedIn, setSession, logout }
 })

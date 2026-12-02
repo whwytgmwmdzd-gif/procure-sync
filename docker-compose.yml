@@ -27,6 +27,9 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-procure}:${POSTGRES_PASSWORD:-procure}@postgres:5432/${POSTGRES_DB:-procure_sync}?schema=public
       PORT: 3000
       JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_DISPLAY_NAME: ${ADMIN_DISPLAY_NAME:-系统管理员}
     ports:
       - '${API_PORT:-3000}:3000'
     depends_on:

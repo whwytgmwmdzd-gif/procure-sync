@@ -47,38 +47,40 @@ procure-sync/
 
 ## 本地启动
 
-1. 安装依赖：
+### 1. 安装依赖
 
-   ```bash
-   pnpm install
-   ```
+在项目根目录执行 `pnpm install`。
 
-2. 准备环境变量（不要提交 `.env`）：
+### 2. 准备环境变量
 
-   ```bash
-   cp .env.example apps/api/.env
-   ```
+不要提交 `.env`。在项目根目录按终端选择一条命令：
 
-   如不使用 Docker，请把 `apps/api/.env` 中的 `DATABASE_URL` 指向本机 PostgreSQL。
+- Windows PowerShell：`Copy-Item .env.example apps/api/.env`
+- Windows cmd：`copy .env.example apps\api\.env`
+- Linux / macOS：`cp .env.example apps/api/.env`
 
-3. 启动数据库（可只用 Docker 起 postgres）：
+如不使用 Docker，请把 `apps/api/.env` 中的 `DATABASE_URL` 指向本机 PostgreSQL。
 
-   ```bash
-   docker compose up -d postgres
-   pnpm db:migrate
-   ```
+初始管理员账号由 `prisma/seed.ts` 创建，默认值为：
 
-4. 同时启动前后端：
+- 账号：`admin`
+- 密码：`Admin@123456`
 
-   ```bash
-   pnpm dev
-   ```
+可通过 `apps/api/.env` 中的 `ADMIN_USERNAME`、`ADMIN_PASSWORD`、`ADMIN_DISPLAY_NAME` 覆盖；已存在的用户不会重置密码。
 
-   - 前端：http://localhost:5173
-   - 后端：http://localhost:3000/api
-   - 健康检查：http://localhost:3000/api/health
+### 3. 启动数据库
 
-   前后端也可分开启动：`pnpm --filter api dev`、`pnpm --filter web dev`。
+先执行 `docker compose up -d postgres` 启动 PostgreSQL，再执行 `pnpm db:migrate` 应用迁移，最后执行 `pnpm db:seed` 创建初始管理员。
+
+### 4. 启动前后端
+
+执行 `pnpm dev`。
+
+- 前端：http://localhost:5173
+- 后端：http://localhost:3000/api
+- 健康检查：http://localhost:3000/api/health
+
+前后端也可分开启动：`pnpm --filter api dev`、`pnpm --filter web dev`。
 
 ## 环境变量
 
@@ -94,14 +96,27 @@ procure-sync/
 
 ## Docker Compose 启动
 
+先复制 Compose 环境变量样例：
+
+```powershell
+# Windows PowerShell
+Copy-Item .env.example .env
+```
+
 ```bash
+# Linux / macOS
 cp .env.example .env
+```
+
+然后启动全部服务：
+
+```bash
 docker compose up --build -d
 ```
 
 - Web：http://localhost:8080
 - API：http://localhost:3000/api
-- API 容器启动时会先执行 `prisma migrate deploy`，再启动服务。
+- API 容器启动时会先执行 `prisma migrate deploy` 与 `prisma db seed`，再启动服务；已存在的管理员不会重置密码。
 - 仅校验配置：`docker compose config`
 
 ## 构建与检查

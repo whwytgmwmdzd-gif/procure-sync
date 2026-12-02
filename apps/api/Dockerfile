@@ -26,4 +26,4 @@ COPY --from=build /app /app
 WORKDIR /app/apps/api
 EXPOSE 3000
 
-CMD ["sh", "-c", "node_modules/.bin/prisma migrate deploy && node dist/main.js"]
+CMD ["sh", "-c", "node_modules/.bin/prisma migrate deploy && node_modules/.bin/prisma db seed && node dist/main.js"]

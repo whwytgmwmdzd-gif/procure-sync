@@ -25,6 +25,7 @@ import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import { authApi } from '@/api'
 import { useUserStore } from '@/stores/user'
 
 const route = useRoute()
@@ -43,7 +44,7 @@ const rules: FormRules<LoginRequestDto> = {
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
 }
 
-/** 提交登录：当前使用占位登录，后续替换为真实接口 */
+/** 提交登录并保存会话 */
 async function handleSubmit(): Promise<void> {
   if (!formRef.value) {
     return
@@ -56,8 +57,9 @@ async function handleSubmit(): Promise<void> {
 
   loading.value = true
   try {
-    await userStore.login(form)
-    ElMessage.success('登录成功（占位实现）')
+    const result = await authApi.login(form)
+    userStore.setSession(result.accessToken, result.user)
+    ElMessage.success('登录成功')
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/dashboard'
     await router.replace(redirect)
   } finally {

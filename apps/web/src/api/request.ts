@@ -13,6 +13,19 @@ const request: AxiosInstance = axios.create({
   }
 })
 
+/**
+ * 解包接口响应
+ * 兼容统一包装 { code, message, data } 与直接返回业务数据两种形式
+ * @param body 接口原始响应体
+ * @returns 业务数据
+ */
+function unwrapResponse<T>(body: ApiResponse<T> | T): T {
+  if (body && typeof body === 'object' && 'code' in body && 'data' in body) {
+    return (body as ApiResponse<T>).data
+  }
+  return body as T
+}
+
 // 请求拦截器：自动携带访问令牌
 request.interceptors.request.use((config) => {
   const userStore = useUserStore()
@@ -50,13 +63,13 @@ request.interceptors.response.use(
 /** 统一的 GET 请求封装，返回业务数据 */
 export async function get<T>(url: string, params?: Record<string, unknown>): Promise<T> {
   const response = await request.get<ApiResponse<T>>(url, { params })
-  return response.data.data
+  return unwrapResponse<T>(response.data)
 }
 
 /** 统一的 POST 请求封装，返回业务数据 */
 export async function post<T>(url: string, data?: unknown, config?: AxiosRequestConfig): Promise<T> {
   const response = await request.post<ApiResponse<T>>(url, data, config)
-  return response.data.data
+  return unwrapResponse<T>(response.data)
 }
 
 export default request
