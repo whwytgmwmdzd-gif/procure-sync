@@ -15,7 +15,7 @@
     "db:studio": "prisma studio"
   },
   "prisma": {
-    "seed": "ts-node prisma/seed.ts"
+    "seed": "node_modules/.bin/ts-node prisma/seed.ts"
   },
   "dependencies": {
     "@nestjs/common": "11.0.5",
