@@ -1,6 +1,5 @@
-import { Body, Controller, Get, Param, Post } from '@nestjs/common'
+import { Controller, Get, Param, Post } from '@nestjs/common'
 
-import { CreateOrderDto } from './dto/create-order.dto'
 import { OrdersService } from './orders.service'
 
 /** 采购订单接口 */
@@ -20,9 +19,21 @@ export class OrdersController {
     return this.ordersService.findOne(id)
   }
 
-  /** 创建采购订单 */
-  @Post()
-  create(@Body() dto: CreateOrderDto) {
-    return this.ordersService.create(dto)
+  /** 根据选中报价生成采购订单 */
+  @Post('from-quotation/:quotationId')
+  createFromQuotation(@Param('quotationId') quotationId: string) {
+    return this.ordersService.createFromQuotation(quotationId)
+  }
+
+  /** 确认采购订单 */
+  @Post(':id/confirm')
+  confirm(@Param('id') id: string) {
+    return this.ordersService.confirm(id)
+  }
+
+  /** 采购入库 */
+  @Post(':id/receive')
+  receive(@Param('id') id: string) {
+    return this.ordersService.receive(id)
   }
 }

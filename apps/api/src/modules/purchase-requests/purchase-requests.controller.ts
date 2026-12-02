@@ -25,4 +25,22 @@ export class PurchaseRequestsController {
   create(@Body() dto: CreatePurchaseRequestDto) {
     return this.purchaseRequestsService.create(dto)
   }
+
+  /** 提交采购申请 */
+  @Post(':id/submit')
+  submit(@Param('id') id: string) {
+    return this.purchaseRequestsService.submit(id)
+  }
+
+  /** 审批通过采购申请 */
+  @Post(':id/approve')
+  approve(@Param('id') id: string) {
+    return this.purchaseRequestsService.approve(id)
+  }
+
+  /** 驳回采购申请 */
+  @Post(':id/reject')
+  reject(@Param('id') id: string) {
+    return this.purchaseRequestsService.reject(id)
+  }
 }

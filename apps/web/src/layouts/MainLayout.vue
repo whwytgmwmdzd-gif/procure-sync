@@ -6,10 +6,14 @@
         <el-menu-item index="/dashboard">工作台</el-menu-item>
         <el-menu-item index="/suppliers">供应商管理</el-menu-item>
         <el-menu-item index="/materials">物料管理</el-menu-item>
-        <el-menu-item index="/purchase-requests">采购申请</el-menu-item>
-        <el-menu-item index="/approvals">审批中心</el-menu-item>
+        <el-menu-item index="/purchase-requests">物料申请</el-menu-item>
+        <el-menu-item index="/rfqs">询价单</el-menu-item>
+        <el-menu-item index="/quotations">供应商报价</el-menu-item>
         <el-menu-item index="/orders">采购订单</el-menu-item>
-        <el-menu-item index="/inventory">库存管理</el-menu-item>
+        <el-menu-item index="/inventory">采购入库</el-menu-item>
+        <el-menu-item index="/invoices">采购发票</el-menu-item>
+        <el-menu-item index="/payments">付款录入</el-menu-item>
+        <el-menu-item index="/approvals">审批中心</el-menu-item>
       </el-menu>
     </el-aside>
 

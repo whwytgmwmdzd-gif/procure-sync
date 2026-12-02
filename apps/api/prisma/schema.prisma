@@ -25,17 +25,17 @@ model Role {
 
 /// 用户
 model User {
-  id                 String              @id @default(uuid()) @db.Uuid
-  username           String              @unique
-  passwordHash       String              @map("password_hash")
-  displayName        String              @map("display_name")
-  roleId             String              @map("role_id") @db.Uuid
-  status             String              @default("enabled")
-  createdAt          DateTime            @default(now()) @map("created_at")
-  updatedAt          DateTime            @updatedAt @map("updated_at")
-  role               Role                @relation(fields: [roleId], references: [id])
-  purchaseRequests   PurchaseRequest[]
-  approvalRecords    ApprovalRecord[]
+  id               String            @id @default(uuid()) @db.Uuid
+  username         String            @unique
+  passwordHash     String            @map("password_hash")
+  displayName      String            @map("display_name")
+  roleId           String            @map("role_id") @db.Uuid
+  status           String            @default("enabled")
+  createdAt        DateTime          @default(now()) @map("created_at")
+  updatedAt        DateTime          @updatedAt @map("updated_at")
+  role             Role              @relation(fields: [roleId], references: [id])
+  purchaseRequests PurchaseRequest[]
+  approvalRecords  ApprovalRecord[]
 
   @@index([roleId])
   @@map("users")
@@ -43,33 +43,35 @@ model User {
 
 /// 供应商
 model Supplier {
-  id          String   @id @default(uuid()) @db.Uuid
-  code        String   @unique
-  name        String
-  contactName String?  @map("contact_name")
-  contactPhone String? @map("contact_phone")
-  email       String?
-  address     String?
-  status      String   @default("enabled")
-  createdAt   DateTime @default(now()) @map("created_at")
-  updatedAt   DateTime @updatedAt @map("updated_at")
+  id             String          @id @default(uuid()) @db.Uuid
+  code           String          @unique
+  name           String
+  contactName    String?         @map("contact_name")
+  contactPhone   String?         @map("contact_phone")
+  email          String?
+  address        String?
+  status         String          @default("enabled")
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+  quotations     Quotation[]
+  purchaseOrders PurchaseOrder[]
 
   @@map("suppliers")
 }
 
 /// 物料主数据
 model Material {
-  id          String          @id @default(uuid()) @db.Uuid
-  code        String          @unique
-  name        String
-  spec        String?
-  unit        String
-  category    String?
-  safetyStock Decimal?        @map("safety_stock") @db.Decimal(18, 4)
-  status      String          @default("enabled")
-  createdAt   DateTime        @default(now()) @map("created_at")
-  updatedAt   DateTime        @updatedAt @map("updated_at")
-  requestItems PurchaseRequestItem[]
+  id             String                @id @default(uuid()) @db.Uuid
+  code           String                @unique
+  name           String
+  spec           String?
+  unit           String
+  category       String?
+  safetyStock    Decimal?              @map("safety_stock") @db.Decimal(18, 4)
+  status         String                @default("enabled")
+  createdAt      DateTime              @default(now()) @map("created_at")
+  updatedAt      DateTime              @updatedAt @map("updated_at")
+  requestItems   PurchaseRequestItem[]
   stockMovements StockMovement[]
 
   @@map("materials")
@@ -77,20 +79,22 @@ model Material {
 
 /// 采购申请
 model PurchaseRequest {
-  id          String               @id @default(uuid()) @db.Uuid
-  requestNo   String               @unique @map("request_no")
-  title       String
-  applicantId String               @map("applicant_id") @db.Uuid
-  department  String?
-  reason      String?
-  status      String               @default("draft")
-  totalAmount Decimal              @default(0) @map("total_amount") @db.Decimal(18, 2)
-  submittedAt DateTime?            @map("submitted_at")
-  createdAt   DateTime             @default(now()) @map("created_at")
-  updatedAt   DateTime             @updatedAt @map("updated_at")
-  applicant   User                 @relation(fields: [applicantId], references: [id])
-  items       PurchaseRequestItem[]
-  approvals   ApprovalRecord[]
+  id             String                @id @default(uuid()) @db.Uuid
+  requestNo      String                @unique @map("request_no")
+  title          String
+  applicantId    String                @map("applicant_id") @db.Uuid
+  department     String?
+  reason         String?
+  status         String                @default("draft")
+  totalAmount    Decimal               @default(0) @map("total_amount") @db.Decimal(18, 2)
+  submittedAt    DateTime?             @map("submitted_at")
+  createdAt      DateTime              @default(now()) @map("created_at")
+  updatedAt      DateTime              @updatedAt @map("updated_at")
+  applicant      User                  @relation(fields: [applicantId], references: [id])
+  items          PurchaseRequestItem[]
+  approvals      ApprovalRecord[]
+  rfqs           Rfq[]
+  purchaseOrders PurchaseOrder[]
 
   @@index([applicantId])
   @@index([status])
@@ -148,4 +152,107 @@ model StockMovement {
   @@index([materialId])
   @@index([type])
   @@map("stock_movements")
+}
+
+/// 询价单
+model Rfq {
+  id             String           @id @default(uuid()) @db.Uuid
+  rfqNo          String           @unique @map("rfq_no")
+  requestId      String?          @map("request_id") @db.Uuid
+  title          String
+  status         String           @default("draft")
+  deadline       DateTime?
+  items          Json             @default("[]")
+  createdAt      DateTime         @default(now()) @map("created_at")
+  updatedAt      DateTime         @updatedAt @map("updated_at")
+  request        PurchaseRequest? @relation(fields: [requestId], references: [id])
+  quotations     Quotation[]
+  purchaseOrders PurchaseOrder[]
+
+  @@index([requestId])
+  @@index([status])
+  @@map("rfqs")
+}
+
+/// 供应商报价
+model Quotation {
+  id            String         @id @default(uuid()) @db.Uuid
+  quotationNo   String         @unique @map("quotation_no")
+  rfqId         String         @map("rfq_id") @db.Uuid
+  supplierId    String         @map("supplier_id") @db.Uuid
+  totalAmount   Decimal        @default(0) @map("total_amount") @db.Decimal(18, 2)
+  status        String         @default("submitted")
+  validUntil    DateTime?      @map("valid_until")
+  remark        String?
+  items         Json           @default("[]")
+  createdAt     DateTime       @default(now()) @map("created_at")
+  updatedAt     DateTime       @updatedAt @map("updated_at")
+  rfq           Rfq            @relation(fields: [rfqId], references: [id], onDelete: Cascade)
+  supplier      Supplier       @relation(fields: [supplierId], references: [id])
+  purchaseOrder PurchaseOrder?
+
+  @@index([rfqId])
+  @@index([supplierId])
+  @@map("quotations")
+}
+
+/// 采购订单
+model PurchaseOrder {
+  id           String            @id @default(uuid()) @db.Uuid
+  orderNo      String            @unique @map("order_no")
+  requestId    String?           @map("request_id") @db.Uuid
+  rfqId        String?           @map("rfq_id") @db.Uuid
+  quotationId  String?           @unique @map("quotation_id") @db.Uuid
+  supplierId   String            @map("supplier_id") @db.Uuid
+  status       String            @default("draft")
+  totalAmount  Decimal           @default(0) @map("total_amount") @db.Decimal(18, 2)
+  expectedDate DateTime?         @map("expected_date")
+  items        Json              @default("[]")
+  createdAt    DateTime          @default(now()) @map("created_at")
+  updatedAt    DateTime          @updatedAt @map("updated_at")
+  request      PurchaseRequest?  @relation(fields: [requestId], references: [id])
+  rfq          Rfq?              @relation(fields: [rfqId], references: [id])
+  quotation    Quotation?        @relation(fields: [quotationId], references: [id])
+  supplier     Supplier          @relation(fields: [supplierId], references: [id])
+  invoices     PurchaseInvoice[]
+
+  @@index([supplierId])
+  @@index([status])
+  @@map("purchase_orders")
+}
+
+/// 采购发票
+model PurchaseInvoice {
+  id        String        @id @default(uuid()) @db.Uuid
+  invoiceNo String        @unique @map("invoice_no")
+  orderId   String        @map("order_id") @db.Uuid
+  amount    Decimal       @db.Decimal(18, 2)
+  taxAmount Decimal       @default(0) @map("tax_amount") @db.Decimal(18, 2)
+  status    String        @default("pending")
+  issuedAt  DateTime?     @map("issued_at")
+  remark    String?
+  createdAt DateTime      @default(now()) @map("created_at")
+  updatedAt DateTime      @updatedAt @map("updated_at")
+  order     PurchaseOrder @relation(fields: [orderId], references: [id])
+  payments  Payment[]
+
+  @@index([orderId])
+  @@map("purchase_invoices")
+}
+
+/// 付款记录
+model Payment {
+  id        String          @id @default(uuid()) @db.Uuid
+  paymentNo String          @unique @map("payment_no")
+  invoiceId String          @map("invoice_id") @db.Uuid
+  amount    Decimal         @db.Decimal(18, 2)
+  method    String          @default("bank")
+  status    String          @default("paid")
+  paidAt    DateTime?       @map("paid_at")
+  remark    String?
+  createdAt DateTime        @default(now()) @map("created_at")
+  invoice   PurchaseInvoice @relation(fields: [invoiceId], references: [id])
+
+  @@index([invoiceId])
+  @@map("payments")
 }

@@ -1,5 +1,6 @@
 import { Type } from 'class-transformer'
 import {
+  ArrayMinSize,
   IsArray,
   IsNotEmpty,
   IsNumber,
@@ -52,6 +53,7 @@ export class CreatePurchaseRequestDto {
 
   /** 申请明细 */
   @IsArray()
+  @ArrayMinSize(1, { message: '至少添加一条申请明细' })
   @ValidateNested({ each: true })
   @Type(() => CreatePurchaseRequestItemDto)
   items!: CreatePurchaseRequestItemDto[]

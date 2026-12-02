@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post } from '@nestjs/common'
+import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common'
 
 import { CreateMaterialDto } from './dto/create-material.dto'
 import { MaterialsService } from './materials.service'
@@ -10,8 +10,8 @@ export class MaterialsController {
 
   /** 查询物料列表 */
   @Get()
-  findAll() {
-    return this.materialsService.findAll()
+  findAll(@Query('keyword') keyword?: string) {
+    return this.materialsService.findAll(keyword)
   }
 
   /** 查询物料详情 */

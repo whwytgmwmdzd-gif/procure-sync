@@ -125,6 +125,11 @@ packages/shared     前后端共享的 DTO 类型（仅类型，不含运行时�
 - AI 生成：库存控制器、服务、流水 DTO 与模块声明，流水类型限制为 `IN/OUT/ADJUST`。
 - 审查修改：接口路径统一为 `/api/inventory/movements`，创建结果仅回显入参，未写入 `stock_movements` 表。
 
+### 采购流程 7 阶段
+- 任务拆分：按物料申请→询价→报价→订单→入库→发票→付款拆成 7 个状态节点，再分别补数据模型、接口、页面按钮与端到端验证。
+- AI 生成：`rfqs`、`quotations`、`purchase_orders`、`purchase_invoices`、`payments` 表与迁移，对应 NestJS 模块，以及前端 7 个阶段页面、工作台流程卡片和菜单路由。
+- 审查修改：实测完整链路发现并修复订单 JSON 类型、种子脚本提前 return 导致示例数据不生成、容器内 `ts-node` 路径等问题；最终接口链路跑通，订单/发票/付款状态均为 `paid`。
+
 ### Prisma 与 Docker 交付
 - 任务拆分：先生成 Prisma schema，再用 `migrate diff` 产出初始 SQL，最后补 Compose、Dockerfile、Nginx 与文档。
 - AI 生成：8 张表的 schema 与迁移、`docker-compose.yml`、前后端 Dockerfile、`nginx.conf`、`.env.example`、README 与 AGENTS。

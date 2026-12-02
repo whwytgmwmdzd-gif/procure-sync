@@ -30,20 +30,80 @@ async function main(): Promise<void> {
       data: { displayName: adminDisplayName, roleId: adminRole.id, status: 'enabled' }
     })
     console.log(`管理员账号已存在，保留原密码：${adminUsername}`)
-    return
+  } else {
+    const passwordHash = await bcrypt.hash(adminPassword, 10)
+    await prisma.user.create({
+      data: {
+        username: adminUsername,
+        passwordHash,
+        displayName: adminDisplayName,
+        roleId: adminRole.id,
+        status: 'enabled'
+      }
+    })
+    console.log(`初始管理员已创建：${adminUsername}`)
   }
 
-  const passwordHash = await bcrypt.hash(adminPassword, 10)
-  await prisma.user.create({
-    data: {
-      username: adminUsername,
-      passwordHash,
-      displayName: adminDisplayName,
-      roleId: adminRole.id,
-      status: 'enabled'
+  await prisma.supplier.upsert({
+    where: { code: 'SUP-001' },
+    update: {},
+    create: {
+      code: 'SUP-001',
+      name: '华北机电设备有限公司',
+      contactName: '张经理',
+      contactPhone: '13800000001',
+      address: '河北省石家庄市'
     }
   })
-  console.log(`初始管理员已创建：${adminUsername}`)
+  await prisma.supplier.upsert({
+    where: { code: 'SUP-002' },
+    update: {},
+    create: {
+      code: 'SUP-002',
+      name: '中原物资供应中心',
+      contactName: '李经理',
+      contactPhone: '13800000002',
+      address: '河南省郑州市'
+    }
+  })
+
+  await prisma.material.upsert({
+    where: { code: 'MAT-001' },
+    update: {},
+    create: {
+      code: 'MAT-001',
+      name: '抗磨液压油',
+      spec: '46# 200L',
+      unit: '桶',
+      category: '油品',
+      safetyStock: 10
+    }
+  })
+  await prisma.material.upsert({
+    where: { code: 'MAT-002' },
+    update: {},
+    create: {
+      code: 'MAT-002',
+      name: '深沟球轴承',
+      spec: '6208-2RS',
+      unit: '套',
+      category: '机械配件',
+      safetyStock: 20
+    }
+  })
+  await prisma.material.upsert({
+    where: { code: 'MAT-003' },
+    update: {},
+    create: {
+      code: 'MAT-003',
+      name: '矿用电缆',
+      spec: 'MY 3×35+1×16',
+      unit: '米',
+      category: '电气材料',
+      safetyStock: 100
+    }
+  })
+  console.log('示例供应商与物料已就绪')
 }
 
 main()

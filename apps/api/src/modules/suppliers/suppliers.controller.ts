@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post } from '@nestjs/common'
+import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common'
 
 import { CreateSupplierDto } from './dto/create-supplier.dto'
 import { SuppliersService } from './suppliers.service'
@@ -10,8 +10,8 @@ export class SuppliersController {
 
   /** 查询供应商列表 */
   @Get()
-  findAll() {
-    return this.suppliersService.findAll()
+  findAll(@Query('keyword') keyword?: string) {
+    return this.suppliersService.findAll(keyword)
   }
 
   /** 查询供应商详情 */

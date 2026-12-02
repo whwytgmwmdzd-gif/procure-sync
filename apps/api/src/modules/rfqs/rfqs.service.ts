@@ -1,0 +1,103 @@
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common'
+import { Prisma } from '@prisma/client'
+
+import { createDocumentNo } from '../../common/utils/document-number'
+import { PrismaService } from '../../prisma/prisma.service'
+import type { CreateRfqDto } from './dto/create-rfq.dto'
+
+/** 询价单服务：从采购申请生成询价并维护状态 */
+@Injectable()
+export class RfqsService {
+  /** 注入数据库客户端 */
+  constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * 查询询价单列表
+   * @returns 分页结果
+   */
+  async findAll() {
+    const [items, total] = await Promise.all([
+      this.prisma.rfq.findMany({
+        include: {
+          request: true,
+          quotations: { include: { supplier: true } }
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 100
+      }),
+      this.prisma.rfq.count()
+    ])
+    return { items, total, page: 1, pageSize: 100 }
+  }
+
+  /**
+   * 查询询价单详情
+   * @param id 询价单 ID
+   * @returns 询价详情
+   */
+  async findOne(id: string) {
+    const rfq = await this.prisma.rfq.findUnique({
+      where: { id },
+      include: { request: true, quotations: { include: { supplier: true } } }
+    })
+    if (!rfq) {
+      throw new NotFoundException('询价单不存在')
+    }
+    return rfq
+  }
+
+  /**
+   * 创建询价单
+   * @param dto 创建参数
+   * @returns 新建询价单
+   */
+  async create(dto: CreateRfqDto) {
+    let items: Prisma.InputJsonValue = []
+    if (dto.requestId) {
+      const request = await this.prisma.purchaseRequest.findUnique({
+        where: { id: dto.requestId },
+        include: { items: { include: { material: true } } }
+      })
+      if (!request) {
+        throw new BadRequestException('关联的采购申请不存在')
+      }
+      items = request.items.map((item) => ({
+        materialId: item.materialId,
+        materialName: item.material.name,
+        quantity: Number(item.quantity),
+        unitPrice: Number(item.unitPrice),
+        amount: Number(item.amount)
+      }))
+    }
+
+    return this.prisma.rfq.create({
+      data: {
+        rfqNo: createDocumentNo('RFQ'),
+        requestId: dto.requestId,
+        title: dto.title,
+        deadline: dto.deadline ? new Date(dto.deadline) : undefined,
+        items,
+        status: 'draft'
+      },
+      include: { request: true }
+    })
+  }
+
+  /**
+   * 发送询价单
+   * @param id 询价单 ID
+   * @returns 更新后的询价单
+   */
+  send(id: string) {
+    return this.prisma.rfq.update({ where: { id }, data: { status: 'sent' } })
+  }
+
+  /**
+   * 关闭询价单
+   * @param id 询价单 ID
+   * @returns 更新后的询价单
+   */
+  close(id: string) {
+    return this.prisma.rfq.update({ where: { id }, data: { status: 'closed' } })
+  }
+}

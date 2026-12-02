@@ -4,9 +4,13 @@ import { ConfigModule } from '@nestjs/config'
 import { ApprovalsModule } from './modules/approvals/approvals.module'
 import { AuthModule } from './modules/auth/auth.module'
 import { InventoryModule } from './modules/inventory/inventory.module'
+import { InvoicesModule } from './modules/invoices/invoices.module'
 import { MaterialsModule } from './modules/materials/materials.module'
 import { OrdersModule } from './modules/orders/orders.module'
+import { PaymentsModule } from './modules/payments/payments.module'
 import { PurchaseRequestsModule } from './modules/purchase-requests/purchase-requests.module'
+import { QuotationsModule } from './modules/quotations/quotations.module'
+import { RfqsModule } from './modules/rfqs/rfqs.module'
 import { SuppliersModule } from './modules/suppliers/suppliers.module'
 import { UsersModule } from './modules/users/users.module'
 import { HealthModule } from './health/health.module'
@@ -23,9 +27,13 @@ import { PrismaModule } from './prisma/prisma.module'
     SuppliersModule,
     MaterialsModule,
     PurchaseRequestsModule,
+    RfqsModule,
+    QuotationsModule,
     ApprovalsModule,
     OrdersModule,
-    InventoryModule
+    InventoryModule,
+    InvoicesModule,
+    PaymentsModule
   ]
 })
 export class AppModule {}

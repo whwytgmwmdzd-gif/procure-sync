@@ -3,7 +3,7 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import MainLayout from '@/layouts/MainLayout.vue'
 import { useUserStore } from '@/stores/user'
 
-// 业务路由表：当前仅挂载占位页面，后续按模块补充
+// 业务路由表：按采购流程顺序挂载各阶段页面
 const routes: RouteRecordRaw[] = [
   {
     path: '/login',
@@ -38,7 +38,19 @@ const routes: RouteRecordRaw[] = [
         path: 'purchase-requests',
         name: 'purchase-requests',
         component: () => import('@/views/purchase-requests/PurchaseRequestListView.vue'),
-        meta: { title: '采购申请' }
+        meta: { title: '物料申请' }
+      },
+      {
+        path: 'rfqs',
+        name: 'rfqs',
+        component: () => import('@/views/rfqs/RfqListView.vue'),
+        meta: { title: '询价单' }
+      },
+      {
+        path: 'quotations',
+        name: 'quotations',
+        component: () => import('@/views/quotations/QuotationListView.vue'),
+        meta: { title: '供应商报价' }
       },
       {
         path: 'approvals',
@@ -56,7 +68,19 @@ const routes: RouteRecordRaw[] = [
         path: 'inventory',
         name: 'inventory',
         component: () => import('@/views/inventory/InventoryView.vue'),
-        meta: { title: '库存管理' }
+        meta: { title: '采购入库' }
+      },
+      {
+        path: 'invoices',
+        name: 'invoices',
+        component: () => import('@/views/invoices/InvoiceListView.vue'),
+        meta: { title: '采购发票' }
+      },
+      {
+        path: 'payments',
+        name: 'payments',
+        component: () => import('@/views/payments/PaymentListView.vue'),
+        meta: { title: '付款录入' }
       }
     ]
   },
