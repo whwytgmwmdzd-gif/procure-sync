@@ -1,6 +1,10 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    # 保留现有 Alpine 基础与数据卷，只增加 AI 检索所需 vector 扩展。
+    image: procure-sync-postgres-vector:16
+    build:
+      context: .
+      dockerfile: apps/ai/postgres.Dockerfile
     container_name: procure-sync-postgres
     restart: unless-stopped
     environment:
@@ -36,16 +40,46 @@ services:
       postgres:
         condition: service_healthy
 
+  ai:
+    build:
+      context: .
+      dockerfile: apps/ai/Dockerfile
+    container_name: procure-sync-ai
+    restart: unless-stopped
+    environment:
+      AI_DATABASE_URL: postgresql://${POSTGRES_USER:-procure}:${POSTGRES_PASSWORD:-procure}@postgres:5432/${POSTGRES_DB:-procure_sync}
+      AI_LLM_BASE_URL: ${AI_LLM_BASE_URL:-https://api.openai.com/v1}
+      AI_LLM_API_KEY: ${AI_LLM_API_KEY:-}
+      AI_LLM_MODEL: ${AI_LLM_MODEL:-gpt-4o-mini}
+      AI_EMBEDDING_BASE_URL: ${AI_EMBEDDING_BASE_URL:-}
+      AI_EMBEDDING_API_KEY: ${AI_EMBEDDING_API_KEY:-}
+      AI_EMBEDDING_MODEL: ${AI_EMBEDDING_MODEL:-}
+      AI_EMBEDDING_DIM: ${AI_EMBEDDING_DIM:-1024}
+      AI_CHUNK_SIZE: ${AI_CHUNK_SIZE:-800}
+      AI_CHUNK_OVERLAP: ${AI_CHUNK_OVERLAP:-120}
+      AI_MAX_UPLOAD_BYTES: ${AI_MAX_UPLOAD_BYTES:-10485760}
+      AI_CORS_ORIGINS: ${AI_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080}
+      AI_API_BASE_URL: http://api:3000/api
+    ports:
+      - '${AI_PORT:-8000}:8000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   web:
     build:
       context: .
       dockerfile: apps/web/Dockerfile
+      args:
+        # 容器部署默认通过 Nginx 同源代理，避免浏览器把 localhost 指向客户机。
+        VITE_AI_BASE_URL: ${VITE_AI_BASE_URL:-/}
     container_name: procure-sync-web
     restart: unless-stopped
     ports:
       - '${WEB_PORT:-8080}:80'
     depends_on:
       - api
+      - ai
 
 volumes:
   pgdata:

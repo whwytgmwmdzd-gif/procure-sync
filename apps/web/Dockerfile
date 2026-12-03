@@ -13,6 +13,8 @@ COPY packages/shared/package.json packages/shared/package.json
 RUN pnpm install --frozen-lockfile --filter web...
 
 COPY . .
+ARG VITE_AI_BASE_URL=/
+ENV VITE_AI_BASE_URL=$VITE_AI_BASE_URL
 RUN pnpm --filter web build
 
 # 运行阶段：Nginx 托管静态产物并反向代理 /api

@@ -9,3 +9,10 @@ coverage/
 .vite/
 .env.*
 !.env.example
+# Python AI 服务的本机环境和缓存不入库
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/

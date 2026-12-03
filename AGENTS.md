@@ -26,6 +26,15 @@ packages/shared     前后端共享的 DTO 类型（仅类型，不含运行时�
 
 ## 编码约定
 
+### AI 服务约定
+
+- `apps/ai` 使用 Python 3.11+、FastAPI 与 Pydantic v2，依赖维护在 `pyproject.toml`；提交信息沿用现有中文规范。
+- `app/routers` 只处理路由与校验，`app/services` 负责模型、文档与业务 HTTP 调用，`app/db` 只访问 `ai` schema，`app/schemas` 存放 Pydantic 契约；测试位于 `tests`。
+- Python 新增类、函数、方法和数据属性均补充简洁中文注释；接口字段使用 `Field(description=...)` 说明用途。
+- AI 业务数据只能通过 `apps/api` HTTP 获取，不得直接读写 public 业务表；未来工具须转发当前用户凭据，由业务服务检查权限。
+- 向量维度、模型与提供方必须一致；哈希向量只用于开发，配置真实提供方后不得静默降级；AI 建表由 `python -m app.db.init` 执行，不加入 Prisma 迁移。
+- 不提交 `.env`、`.venv`、`__pycache__` 与本地模型密钥；验证至少运行 `ruff check apps/ai` 和 AI 测试。
+
 - 前端使用 Vue 3 `<script setup lang="ts">` + Composition API。
 - 后端使用 NestJS 依赖注入，业务逻辑放在 service，controller 只做参数与路由。
 - 文件与目录使用 kebab-case，类使用 PascalCase，变量与函数使用 camelCase。
@@ -134,3 +143,8 @@ packages/shared     前后端共享的 DTO 类型（仅类型，不含运行时�
 - 任务拆分：先生成 Prisma schema，再用 `migrate diff` 产出初始 SQL，最后补 Compose、Dockerfile、Nginx 与文档。
 - AI 生成：8 张表的 schema 与迁移、`docker-compose.yml`、前后端 Dockerfile、`nginx.conf`、`.env.example`、README 与 AGENTS。
 - 审查修改：迁移文件首次写入带 BOM 导致 PostgreSQL 报错，已去掉 BOM 并实测 8 张表创建成功；补 `.dockerignore`，运行阶段改用 `node_modules/.bin/prisma`；镜像是构建因 Docker Hub 认证超时未完成，Compose 配置校验已通过。
+
+### AI 服务与助手浮层
+- 任务拆分：先接入独立 FastAPI 与 ai schema，再实现 SSE、多轮对话和文档向量检索，最后挂载前端浮层并验收本地、容器及真实数据库。
+- AI 生成：`apps/ai` 配置、四接口、向量提供方、文档处理、幂等初始化与 13 项测试；Web AI 请求及浮层、Nginx SSE 代理、Compose 与 pgvector 构建配置、启动文档和验收记录。
+- 审查修改：修复 Windows 事件循环、容器配置路径和高重叠切片内存边界；13 项测试、md/txt/pdf 上传检索、四表七索引、前后端构建、lint、ruff、Compose 配置与 AI 容器启动通过，首页/后台浮层和手机无溢出通过；真实模型及完整 PostgreSQL 镜像构建待验证，具体边界见 `apps/ai/VERIFICATION.md`。

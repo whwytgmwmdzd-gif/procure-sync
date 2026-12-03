@@ -1,0 +1,94 @@
+"""集中读取环境配置，缺少外部模型密钥不阻止启动。"""
+
+from functools import lru_cache
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from pydantic import Field, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# 源码位于 monorepo 深层，镜像位于 /app；按目录深度兼容两种布局。
+_parents = Path(__file__).resolve().parents
+# 镜像依赖环境变量注入，没有仓库根目录时读取服务根目录即可。
+_root_env = (_parents[3] if len(_parents) > 3 else _parents[1]) / ".env"
+
+
+class Settings(BaseSettings):
+    """AI 配置只允许通过环境或本地未提交的 .env 覆盖。"""
+
+    # 兼容根目录 Compose 环境文件，同时允许服务目录单独覆盖。
+    model_config = SettingsConfigDict(
+        env_prefix="AI_",
+        env_file=(_root_env, ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+    # 模型服务地址包含 OpenAI 兼容的 /v1 前缀。
+    llm_base_url: str = "https://api.openai.com/v1"
+    # 密钥使用 SecretStr 避免配置对象被日志意外展开。
+    llm_api_key: SecretStr = SecretStr("")
+    # 默认模型名仅在填写密钥后参与调用。
+    llm_model: str = "gpt-4o-mini"
+    # 向量配置任一项填写后必须补齐，避免意外混用本地与远程向量。
+    embedding_base_url: str = ""
+    # 远程向量接口凭据不会输出到健康检查。
+    embedding_api_key: SecretStr = SecretStr("")
+    # 模型名参与向量空间标识。
+    embedding_model: str = ""
+    # pgvector HNSW 的 vector 类型索引最多支持 2000 维。
+    embedding_dim: int = Field(default=1024, ge=1, le=2000)
+    # 优先使用独立地址，也接受 Prisma 的 DATABASE_URL 并去掉 schema 查询参数。
+    database_url: SecretStr = Field(
+        default=SecretStr("postgresql://procure:procure@localhost:5432/procure_sync"),
+        validation_alias="AI_DATABASE_URL",
+    )
+    # 每块按字符切分，重叠用于保留段落边缘上下文。
+    chunk_size: int = Field(default=800, ge=50, le=10000)
+    # 重叠必须严格小于每块大小，保证窗口向前推进。
+    chunk_overlap: int = Field(default=120, ge=0)
+    # 上传上限约束内存与 PDF 解析开销。
+    max_upload_bytes: int = Field(default=10 * 1024 * 1024, ge=1)
+    # CORS 只开放明确列出的前端来源，多个来源使用逗号分隔。
+    cors_origins: str = (
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080"
+    )
+    # 未来工具只允许经由此业务 API 读取数据。
+    api_base_url: str = "http://localhost:3000/api"
+    # 服务版本与发布包版本对应。
+    version: str = "0.1.0"
+
+    @model_validator(mode="after")
+    def validate_chunking(self) -> "Settings":
+        """拒绝不前进的切分窗口，避免导入时无限循环。"""
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("AI_CHUNK_OVERLAP 必须小于 AI_CHUNK_SIZE")
+        return self
+
+    @property
+    def llm_configured(self) -> bool:
+        """健康检查只公布是否可调用模型，不暴露密钥。"""
+        return bool(self.llm_api_key.get_secret_value() and self.llm_model and self.llm_base_url)
+
+    @property
+    def database_dsn(self) -> str:
+        """移除 Prisma 专属的 schema 参数，所有 SQL 仍显式指定 ai schema。"""
+        parts = urlsplit(self.database_url.get_secret_value())
+        query = urlencode(
+            [(key, value) for key, value in parse_qsl(parts.query) if key != "schema"]
+        )
+        return urlunsplit(parts._replace(query=query))
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """共享配置实例，避免每次请求重复读环境文件。"""
+    # 同时支持系统环境和 .env 中的通用数据库地址。
+    from os import environ
+
+    from dotenv import dotenv_values
+
+    values = dotenv_values(_root_env)
+    values.update(dotenv_values(".env"))
+    values.update(environ)
+    dsn = values.get("AI_DATABASE_URL") or values.get("DATABASE_URL")
+    return Settings(**({"AI_DATABASE_URL": dsn} if dsn else {}))
