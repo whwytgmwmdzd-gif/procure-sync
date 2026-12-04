@@ -3,9 +3,11 @@ import { ConfigModule } from '@nestjs/config'
 
 import { ApprovalsModule } from './modules/approvals/approvals.module'
 import { AuthModule } from './modules/auth/auth.module'
+import { DashboardModule } from './modules/dashboard/dashboard.module'
 import { InventoryModule } from './modules/inventory/inventory.module'
 import { InvoicesModule } from './modules/invoices/invoices.module'
 import { MaterialsModule } from './modules/materials/materials.module'
+import { NotificationModule } from './modules/notification/notification.module'
 import { OrdersModule } from './modules/orders/orders.module'
 import { PaymentsModule } from './modules/payments/payments.module'
 import { PurchaseRequestsModule } from './modules/purchase-requests/purchase-requests.module'
@@ -23,9 +25,11 @@ import { PrismaModule } from './prisma/prisma.module'
     PrismaModule,
     HealthModule,
     AuthModule,
+    DashboardModule,
     UsersModule,
     SuppliersModule,
     MaterialsModule,
+    NotificationModule,
     PurchaseRequestsModule,
     RfqsModule,
     QuotationsModule,

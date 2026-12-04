@@ -36,9 +36,26 @@ model User {
   role             Role              @relation(fields: [roleId], references: [id])
   purchaseRequests PurchaseRequest[]
   approvalRecords  ApprovalRecord[]
+  /// 用户可在多个终端分别登录并退出
+  sessions         LoginSession[]
 
   @@index([roleId])
   @@map("users")
+}
+
+/// 服务端仅持久化随机令牌的摘要
+model LoginSession {
+  /// 登录令牌的 SHA-256 摘要
+  tokenHash String   @id @map("token_hash")
+  /// 当前会话所属账号
+  userId    String   @map("user_id") @db.Uuid
+  /// 过期时间由服务端签发时确定
+  expiresAt DateTime @map("expires_at")
+  /// 每次请求读取账号的最新角色与启停状态
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@map("login_sessions")
 }
 
 /// 供应商

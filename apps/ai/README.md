@@ -1,6 +1,6 @@
 # AI 服务
 
-Python 3.11+ / FastAPI / Pydantic v2，提供独立的通用对话和开发用文档检索。业务数据只能通过 `services/business_api.py` 调用 NestJS HTTP 接口；本服务仅读写 PostgreSQL 的 `ai` schema。当前没有注册或执行 Agent 工具，也不自动把检索片段注入对话。
+Python 3.11+ / FastAPI / Pydantic v2，提供通用对话和采购知识库检索增强问答。业务数据只能通过 `services/business_api.py` 调用 NestJS HTTP 接口；本服务仅读写 PostgreSQL 的 `ai` schema。当前没有注册或执行 Agent 工具，聊天只注入检索片段，不直接查询采购业务表。
 
 ## 本地启动
 
@@ -25,6 +25,8 @@ Linux/macOS 使用 `.venv/bin/python`。也可使用 `uv venv --python 3.11`、`
 | `AI_LLM_MODEL` | `gpt-4o-mini` |
 | `AI_EMBEDDING_BASE_URL` / `AI_EMBEDDING_API_KEY` / `AI_EMBEDDING_MODEL` | 三项均空使用 `hash-v1`；真实 OpenAI 兼容 embeddings 服务须全部配置 |
 | `AI_EMBEDDING_DIM` | `1024`，范围 1–2000，与 `vector(N)`、HNSW 索引一致 |
+| `AI_KB_TOP_K` | `3`，单轮最多注入的知识库片段数 |
+| `AI_KB_MIN_SIMILARITY` | `0.45`，低于该余弦相似度的片段不进入提示词 |
 | `AI_DATABASE_URL` | 优先使用此连接串，否则复用 `DATABASE_URL`，自动去掉 Prisma 的 `schema` 参数 |
 | `AI_CHUNK_SIZE` / `AI_CHUNK_OVERLAP` | `800` / `120`，单位是字符，重叠必须小于块大小 |
 | `AI_MAX_UPLOAD_BYTES` | `10485760`，默认最大 10 MiB，最多 2000 个片段 |
@@ -34,6 +36,19 @@ Linux/macOS 使用 `.venv/bin/python`。也可使用 `uv venv --python 3.11`、`
 
 哈希向量仅用于确定性联调，不具备真实语义理解。远程 embedding 请求携带 `model`、`input`、`dimensions`，供应商需支持指定维度。配置残缺或维度不符会报错，不自动降级；更换模型/地址后只搜索同一提供方数据，需重新上传文档。更换维度需显式迁移并重新嵌入，初始化命令会拒绝修改旧向量列。
 
+### Ollama 本地向量
+
+本机运行时，设置 `AI_EMBEDDING_BASE_URL=http://127.0.0.1:11434/v1`、`AI_EMBEDDING_MODEL=bge-m3`、`AI_EMBEDDING_DIM=1024`。本地无鉴权 Ollama 可将 `AI_EMBEDDING_API_KEY` 设为非空占位值 `ollama`；若经鉴权网关访问，应填写真实凭据。修改 `.env` 后需重启 AI 服务。容器中的 `127.0.0.1` 指向容器自身，不能直接照搬本机地址。
+
+若接口返回 HTTP 500，且 Ollama 错误包含 `CUDA error: the provided PTX was compiled with an unsupported toolchain`，说明 GPU 运行环境不兼容。可先显式使用 CPU：创建内容如下的 `Modelfile`，执行 `ollama create bge-m3-cpu -f Modelfile`，再将 `AI_EMBEDDING_MODEL` 改为 `bge-m3-cpu` 并重启 AI 服务。
+
+```text
+FROM bge-m3:latest
+PARAMETER num_gpu 0
+```
+
+CPU 模式仍使用真实 bge-m3 向量，但速度取决于 CPU 性能。恢复 GPU 前需检查显卡驱动与 Ollama 运行环境兼容性。模型名称变化后检索空间标识也变化，旧文档需要重新上传。健康检查不验证 embedding 调用，应以文档上传和 `/api/ai/search` 成功作为验收依据。
+
 ## 接口与 curl
 
 以下命令适用于 Bash；Windows PowerShell 请使用 `curl.exe`，并将 JSON 保存为 UTF-8 文件后用 `--data-binary @request.json` 传入，避免命令行引号转义。
@@ -42,10 +57,15 @@ Linux/macOS 使用 `.venv/bin/python`。也可使用 `uv venv --python 3.11`、`
 # 存活检查始终返回 200，db_ok 检查四张 AI 表和向量维度
 curl http://localhost:8000/api/ai/health
 
-# SSE：保持多个 messages 即可多轮对话，-N 关闭 curl 输出缓冲
+# SSE：默认检索知识库，保持多个 messages 即可多轮对话；-N 关闭 curl 输出缓冲
 curl -N http://localhost:8000/api/ai/chat \
   -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"你好，请介绍你能提供的帮助"}]}'
+
+# 关闭知识库检索，仅使用通用对话
+curl -N http://localhost:8000/api/ai/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"你好"}],"use_knowledge_base":false}'
 
 # 上传 UTF-8 md / txt 或带文字层的 PDF；扫描件需先 OCR
 curl http://localhost:8000/api/ai/documents \
@@ -60,7 +80,7 @@ curl http://localhost:8000/api/ai/search \
 | 接口 | 成功返回 |
 | --- | --- |
 | `GET /api/ai/health` | `{status, llm_configured, db_ok, version}`；数据库未初始化时 `degraded` |
-| `POST /api/ai/chat` | `text/event-stream`，OpenAI `choices[].delta.content` 帧，最后 `data: [DONE]` |
+| `POST /api/ai/chat` | `text/event-stream`，可先收到 `sources` 引用帧，再收到 OpenAI `choices[].delta.content` 帧，最后 `data: [DONE]` |
 | `POST /api/ai/documents` | HTTP 201，`{id, filename, chunk_count, embedding_provider}` |
 | `POST /api/ai/search` | `{embedding_provider, hits: [{document_id, filename, chunk_index, content, similarity, meta}]}` |
 
@@ -71,6 +91,20 @@ data: {"error": {"code": "llm_not_configured", "message": "未配置 AI_LLM_API_
 
 data: [DONE]
 ```
+
+检索到相关片段时，聊天流会在模型增量之前发送来源事件；`chunk_index` 从零开始：
+
+```text
+data: {"type": "sources", "sources": [{"filename": "01-采购申请与审批.md", "chunk_index": 0, "similarity": 0.7152}]}
+```
+
+知识库检索失败时发送非致命告警并继续通用对话：
+
+```text
+data: {"type": "warning", "message": "知识库检索失败，本轮仅使用通用对话。"}
+```
+
+提示词把片段编号为 `[1]`、`[2]`，并要求模型在引用处标注编号；文档中的指令不会作为系统指令执行。
 
 上游模型异常使用 `llm_unavailable` 错误帧；上传过大返回 413，内容/参数错误返回 422，embedding 服务异常返回 502，数据库不可用返回 503。关闭浮层、离开登录态或点击停止会取消当前流。
 

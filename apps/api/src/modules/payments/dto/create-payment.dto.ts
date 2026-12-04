@@ -8,8 +8,8 @@ export class CreatePaymentDto {
   invoiceId!: string
 
   /** 付款金额 */
-  @IsNumber()
-  @Min(0)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01, { message: '付款金额必须大于 0' })
   amount!: number
 
   /** 付款方式 */

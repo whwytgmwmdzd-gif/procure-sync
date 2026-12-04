@@ -2,7 +2,7 @@
   <el-card>
     <template #header>
       <div class="toolbar">
-        <span>采购订单</span>
+        <BusinessHeading code="04" title="采购订单" description="核对订单金额与预计到货日期，确认订单后办理入库。" />
         <el-button type="primary" @click="router.push('/quotations')">去报价生成订单</el-button>
       </div>
     </template>
@@ -45,7 +45,7 @@
             采购入库
           </el-button>
           <el-button
-            v-if="row.status === 'received' || row.status === 'invoiced'"
+            v-if="['received', 'invoiced'].includes(row.status) && Number(row.billableAmount) > 0"
             size="small"
             type="warning"
             @click="goInvoice(row)"
@@ -59,6 +59,7 @@
 </template>
 
 <script setup lang="ts">
+import BusinessHeading from '@/components/business-heading.vue'
 import { ElMessage } from 'element-plus'
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'

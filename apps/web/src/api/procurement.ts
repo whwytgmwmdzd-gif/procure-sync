@@ -42,6 +42,8 @@ export interface MaterialRecord {
   spec?: string
   /** 计量单位 */
   unit: string
+  /** 服务端 Decimal 按字符串返回；未配置时不进行阈值预警。 */
+  safetyStock?: string | null
   /** 分类 */
   category?: string
   /** 状态 */
@@ -62,6 +64,8 @@ export interface PurchaseRequestItemRecord {
   amount: string
   /** 物料信息 */
   material?: MaterialRecord
+  /** 明细备注 */
+  remark?: string
 }
 
 /** 采购申请记录 */
@@ -86,6 +90,12 @@ export interface PurchaseRequestRecord {
   createdAt: string
   /** 明细 */
   items: PurchaseRequestItemRecord[]
+  /** 申请人显示名 */
+  applicantId: string
+  /** 申请人摘要 */
+  applicant?: { displayName: string }
+  /** 最近一次审批意见 */
+  approvals?: Array<{ action: string; comment?: string; createdAt: string; approver?: { displayName: string } }>
 }
 
 /** 询价单行项目 */
@@ -104,6 +114,8 @@ export interface RfqItemRecord {
 
 /** 报价记录 */
 export interface QuotationRecord {
+  /** 已生成的订单，仅用于避免重复生成 */
+  purchaseOrder?: Pick<OrderRecord, 'id'> | null
   /** 报价 ID */
   id: string
   /** 报价单号 */
@@ -168,6 +180,8 @@ export interface OrderItemRecord {
 
 /** 采购订单记录 */
 export interface OrderRecord {
+  /** 订单列表返回尚可登记的发票金额 */
+  billableAmount?: string
   /** 订单 ID */
   id: string
   /** 订单号 */
@@ -220,6 +234,8 @@ export interface InvoiceRecord {
   orderId: string
   /** 发票金额 */
   amount: string
+  /** 发票未付余额，由服务端根据付款流水计算 */
+  remainingAmount?: string
   /** 税额 */
   taxAmount: string
   /** 状态 */
@@ -283,9 +299,11 @@ export const purchaseRequestApi = {
   /** 提交申请 */
   submit: (id: string) => post<PurchaseRequestRecord>(`/purchase-requests/${id}/submit`),
   /** 审批通过 */
-  approve: (id: string) => post<PurchaseRequestRecord>(`/purchase-requests/${id}/approve`),
+  approve: (id: string, comment?: string) => post<PurchaseRequestRecord>(`/purchase-requests/${id}/approve`, { comment }),
   /** 驳回申请 */
-  reject: (id: string) => post<PurchaseRequestRecord>(`/purchase-requests/${id}/reject`)
+  reject: (id: string, comment: string) => post<PurchaseRequestRecord>(`/purchase-requests/${id}/reject`, { comment }),
+  /** 修改被驳回的申请后直接重新提交 */
+  resubmit: (id: string, data: Record<string, unknown>) => post<PurchaseRequestRecord>(`/purchase-requests/${id}/resubmit`, data)
 }
 
 /** 询价单接口 */
@@ -349,4 +367,73 @@ export const paymentApi = {
   list: () => get<PageData<PaymentRecord>>('/payments'),
   /** 登记付款 */
   create: (data: Record<string, unknown>) => post<PaymentRecord>('/payments', data)
+}
+
+/** 审批记录 */
+export interface ApprovalRecord {
+  /** 记录 ID */
+  id: string
+  /** 采购申请 ID */
+  requestId: string
+  /** 申请单号 */
+  requestNo: string
+  /** 申请标题 */
+  title: string
+  /** 审批人名称 */
+  approverName: string
+  /** 审批步骤 */
+  step: number
+  /** 审批动作 */
+  action: string
+  /** 审批意见 */
+  comment?: string
+  /** 审批时间 */
+  createdAt: string
+}
+
+/** 审批中心接口 */
+export const approvalApi = {
+  /** 查询待审批申请 */
+  pending: () => get<PageData<PurchaseRequestRecord>>('/approvals/pending'),
+  /** 查询审批历史 */
+  records: () => get<ApprovalRecord[]>('/approvals/records')
+}
+
+/** 工作台汇总数据 */
+export interface DashboardSummary {
+  /** 各阶段数据量 */
+  counts: {
+    requests: number
+    rfqs: number
+    quotations: number
+    orders: number
+    movements: number
+    invoices: number
+    payments: number
+  }
+  /** 待审批数量 */
+  pendingCount: number
+  /** 订单总金额 */
+  orderAmount: number
+  /** 已付款金额 */
+  paidAmount: number
+  /** 申请状态分布 */
+  statusDistribution: Array<{ status: string; count: number }>
+  /** 近 7 天申请趋势 */
+  trend: Array<{ date: string; count: number; amount: number }>
+  /** 最近申请 */
+  latestRequests: Array<{
+    id: string
+    requestNo: string
+    title: string
+    status: string
+    totalAmount: number
+    createdAt: string
+  }>
+}
+
+/** 工作台接口 */
+export const dashboardApi = {
+  /** 一次请求获取首页全部统计指标 */
+  summary: () => get<DashboardSummary>('/dashboard/summary')
 }

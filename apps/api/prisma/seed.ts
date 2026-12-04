@@ -10,12 +10,20 @@ const adminUsername = process.env.ADMIN_USERNAME || 'admin'
 const adminPassword = process.env.ADMIN_PASSWORD || 'Admin@123456'
 /** 初始管理员显示名称 */
 const adminDisplayName = process.env.ADMIN_DISPLAY_NAME || '系统管理员'
+/** 默认审批员账号可选，不配置时由管理员审批他人申请 */
+const approverUsername = process.env.APPROVER_USERNAME?.trim()
+/** 首次创建审批员账号的密码 */
+const approverPassword = process.env.APPROVER_PASSWORD
+/** 审批员显示名称 */
+const approverDisplayName = process.env.APPROVER_DISPLAY_NAME || '采购审批员'
 
 /**
  * 初始化角色与管理员账号
  * 说明：使用 upsert 保证可重复执行，已存在的管理员不会被重置密码
  */
 async function main(): Promise<void> {
+  if (approverUsername === adminUsername) throw new Error('审批员必须使用与管理员不同的账号')
+  if (approverUsername && !approverPassword) throw new Error('配置审批员时必须同时配置 APPROVER_PASSWORD')
   const adminRole = await prisma.role.upsert({
     where: { code: 'admin' },
     update: { name: '系统管理员', description: '拥有系统全部管理权限' },
@@ -42,6 +50,29 @@ async function main(): Promise<void> {
       }
     })
     console.log(`初始管理员已创建：${adminUsername}`)
+  }
+
+  if (approverUsername) {
+    if (!approverPassword) throw new Error('配置审批员账号时必须同时配置 APPROVER_PASSWORD')
+    const approverRole = await prisma.role.upsert({
+      where: { code: 'approver' },
+      update: { name: '采购审批员', description: '审批采购申请' },
+      create: { code: 'approver', name: '采购审批员', description: '审批采购申请' }
+    })
+    const existingApprover = await prisma.user.findUnique({ where: { username: approverUsername } })
+    if (existingApprover) {
+      await prisma.user.update({ where: { id: existingApprover.id }, data: { displayName: approverDisplayName, roleId: approverRole.id, status: 'enabled' } })
+      console.log(`审批员账号已存在，保留原密码：${approverUsername}`)
+    } else {
+      await prisma.user.create({ data: {
+        username: approverUsername,
+        passwordHash: await bcrypt.hash(approverPassword, 10),
+        displayName: approverDisplayName,
+        roleId: approverRole.id,
+        status: 'enabled'
+      } })
+      console.log(`审批员账号已创建：${approverUsername}`)
+    }
   }
 
   await prisma.supplier.upsert({

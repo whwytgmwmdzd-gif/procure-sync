@@ -1,7 +1,7 @@
-import { Body, Controller, Get, Post } from '@nestjs/common'
+import { BadRequestException, Controller, Get } from '@nestjs/common'
+import { CurrentUser, type AuthUser, canReview } from '../../common/auth/auth-user'
 
 import { ApprovalsService } from './approvals.service'
-import { CreateApprovalDto } from './dto/create-approval.dto'
 
 /** 审批中心接口 */
 @Controller('approvals')
@@ -10,13 +10,15 @@ export class ApprovalsController {
 
   /** 查询待审批列表 */
   @Get('pending')
-  findPending() {
-    return this.approvalsService.findPending()
+  findPending(@CurrentUser() user: AuthUser) {
+    if (!canReview(user)) throw new BadRequestException('当前账号没有审批权限')
+    return this.approvalsService.findPending(user.id)
   }
 
-  /** 创建审批记录 */
-  @Post()
-  create(@Body() dto: CreateApprovalDto) {
-    return this.approvalsService.create(dto)
+  /** 查询审批历史记录 */
+  @Get('records')
+  findRecords(@CurrentUser() user: AuthUser) {
+    if (!canReview(user)) throw new BadRequestException('当前账号没有审批权限')
+    return this.approvalsService.findRecords()
   }
 }

@@ -5,15 +5,22 @@
     </button>
     <section v-else class="ai-panel" role="dialog" aria-label="AI 助手" aria-modal="false">
       <header class="ai-header">
-        <div><strong>AI 助手</strong><small>通用对话 · 暂未接入业务数据</small></div>
+        <div><strong>AI 助手</strong><small>接入采购知识库 · 回答附引用来源</small></div>
         <button type="button" aria-label="关闭 AI 助手" @click="close">×</button>
       </header>
       <div ref="messagesElement" class="ai-messages" aria-live="polite">
-        <p v-if="!messages.length" class="ai-hint">输入问题开始对话，回复内容请结合实际核对。</p>
+        <p v-if="!messages.length" class="ai-hint">输入采购流程或系统使用问题，回答会检索知识库并标注来源。</p>
         <article v-for="(message, index) in messages" :key="index" :class="['ai-message', message.role]">
           <strong>{{ message.role === 'user' ? '你' : 'AI 助手' }}</strong>
           <p>{{ message.content || (loading ? '正在思考…' : '未收到回复') }}</p>
+          <ul v-if="message.content && message.sources?.length" class="ai-sources">
+            <li v-for="(source, sourceIndex) in message.sources" :key="`${source.filename}-${source.chunkIndex}`">
+              引用 [{{ sourceIndex + 1 }}] · {{ source.filename }}（片段 {{ source.chunkIndex + 1 }}）
+              <span>{{ Math.round(source.similarity * 100) }}%</span>
+            </li>
+          </ul>
         </article>
+        <p v-if="warning" class="ai-warning" role="status">{{ warning }}</p>
         <p v-if="error" class="ai-error" role="alert">{{ error }}</p>
       </div>
       <form class="ai-form" @submit.prevent="send">
@@ -43,6 +50,8 @@ const messages = ref<AiMessage[]>([])
 const loading = ref(false)
 /** 错误单独展示，不作为下一轮模型上下文。 */
 const error = ref('')
+/** 知识库不可用等非致命提示，不阻断通用对话。 */
+const warning = ref('')
 /** 流式追加后保持视口跟随最新消息。 */
 const messagesElement = ref<HTMLElement | null>(null)
 /** 取消控制器同时中止浏览器读取与服务端上游调用。 */
@@ -69,15 +78,26 @@ async function send(): Promise<void> {
   messages.value.push({ role: 'assistant', content: '' })
   input.value = ''
   error.value = ''
+  warning.value = ''
   loading.value = true
   controller = new AbortController()
   try {
-    await streamAiChat(context, controller.signal, (text) => {
-      messages.value[responseIndex]!.content += text
-      void nextTick(() => {
-        messagesElement.value?.scrollTo({ top: messagesElement.value.scrollHeight })
-      })
-    })
+    await streamAiChat(
+      context,
+      controller.signal,
+      (text) => {
+        messages.value[responseIndex]!.content += text
+        void nextTick(() => {
+          messagesElement.value?.scrollTo({ top: messagesElement.value.scrollHeight })
+        })
+      },
+      (sources) => {
+        messages.value[responseIndex]!.sources = sources
+      },
+      (message) => {
+        warning.value = message
+      }
+    )
   } catch (cause) {
     if (!controller.signal.aborted) {
       error.value = cause instanceof Error ? cause.message : 'AI 请求失败，请稍后重试'
@@ -102,8 +122,12 @@ onBeforeUnmount(stop)
 .ai-message.user { background: #eff6ff; }
 .ai-message strong { font-size: 12px; color: #475467; }
 .ai-message p { margin: 6px 0 0; white-space: pre-wrap; font-size: 14px; line-height: 1.6; }
+.ai-sources { margin: 10px 0 0; padding: 8px 10px; list-style: none; border-top: 1px dashed #d0d5dd; font-size: 12px; color: #475467; }
+.ai-sources li { display: flex; gap: 6px; justify-content: space-between; padding: 3px 0; }
+.ai-sources span { flex: none; color: #175cd3; }
 .ai-hint { color: #667085; font-size: 14px; }
 .ai-error { color: #b42318; font-size: 14px; }
+.ai-warning { color: #b54708; font-size: 13px; }
 .ai-form { padding: 12px 16px; border-top: 1px solid #e4e7ec; }
 .ai-form label { display: block; margin-bottom: 6px; font-size: 12px; }
 .ai-form textarea { box-sizing: border-box; width: 100%; resize: none; padding: 10px; border: 1px solid #d0d5dd; border-radius: 8px; font: inherit; }

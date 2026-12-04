@@ -2,7 +2,7 @@
   <el-card>
     <template #header>
       <div class="toolbar">
-        <span>询价单（RFQ）</span>
+        <BusinessHeading code="02" title="询价单" description="从已通过的申请发起询价，跟进截止日期与供应商报价。" />
         <el-button type="primary" @click="openDialog">新建询价单</el-button>
       </div>
     </template>
@@ -86,6 +86,7 @@
 </template>
 
 <script setup lang="ts">
+import BusinessHeading from '@/components/business-heading.vue'
 import { ElMessage } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -154,7 +155,7 @@ async function createRfq(): Promise<void> {
 
   saving.value = true
   try {
-    await rfqApi.create({ ...form })
+    await rfqApi.create({ ...form, deadline: form.deadline || undefined })
     ElMessage.success('询价单已创建')
     dialogVisible.value = false
     await loadData()

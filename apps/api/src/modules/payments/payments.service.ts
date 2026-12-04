@@ -32,46 +32,35 @@ export class PaymentsService {
    * @returns 新建付款记录
    */
   async create(dto: CreatePaymentDto) {
-    const invoice = await this.prisma.purchaseInvoice.findUnique({ where: { id: dto.invoiceId } })
-    if (!invoice) {
+    const source = await this.prisma.purchaseInvoice.findUnique({ where: { id: dto.invoiceId }, select: { orderId: true } })
+    if (!source) {
       throw new BadRequestException('发票不存在')
     }
-    if (invoice.status === 'paid') {
-      throw new BadRequestException('该发票已完成付款')
-    }
-
-    const payment = await this.prisma.payment.create({
-      data: {
-        paymentNo: createDocumentNo('PAY'),
-        invoiceId: dto.invoiceId,
-        amount: dto.amount,
-        method: dto.method ?? 'bank',
-        status: 'paid',
-        paidAt: new Date(),
-        remark: dto.remark
-      },
-      include: { invoice: { include: { order: true } } }
+    return this.prisma.$transaction(async (tx) => {
+      // 同一订单的多张发票共享结清条件，先锁订单再核对未付余额。
+      const claimed = await tx.purchaseOrder.updateMany({
+        where: { id: source.orderId, status: 'invoiced' }, data: { status: 'invoiced' }
+      })
+      if (!claimed.count) throw new BadRequestException('该订单不在待付款状态')
+      const invoice = await tx.purchaseInvoice.findUniqueOrThrow({ where: { id: dto.invoiceId } })
+      const paid = await tx.payment.aggregate({ where: { invoiceId: invoice.id }, _sum: { amount: true } })
+      const remaining = invoice.amount.minus(paid._sum.amount ?? 0)
+      if (invoice.status === 'paid' || remaining.lt(dto.amount)) throw new BadRequestException('付款金额超过发票未付余额')
+      await tx.purchaseInvoice.update({
+        where: { id: invoice.id }, data: { status: remaining.eq(dto.amount) ? 'paid' : 'partially_paid' }
+      })
+      if (remaining.eq(dto.amount)) {
+        const order = await tx.purchaseOrder.findUniqueOrThrow({ where: { id: source.orderId } })
+        const settled = await tx.purchaseInvoice.aggregate({ where: { orderId: order.id, status: 'paid' }, _sum: { amount: true } })
+        if (settled._sum.amount?.eq(order.totalAmount)) {
+          await tx.purchaseOrder.update({ where: { id: order.id }, data: { status: 'paid' } })
+        }
+      }
+      return tx.payment.create({
+        data: { paymentNo: createDocumentNo('PAY'), invoiceId: invoice.id, amount: dto.amount,
+          method: dto.method ?? 'bank', status: 'paid', paidAt: new Date(), remark: dto.remark },
+        include: { invoice: { include: { order: true } } }
+      })
     })
-
-    const paidTotal = await this.prisma.payment.aggregate({
-      where: { invoiceId: dto.invoiceId },
-      _sum: { amount: true }
-    })
-    const paidAmount = Number(paidTotal._sum.amount ?? 0)
-
-    if (paidAmount >= Number(invoice.amount)) {
-      await this.prisma.$transaction([
-        this.prisma.purchaseInvoice.update({
-          where: { id: dto.invoiceId },
-          data: { status: 'paid' }
-        }),
-        this.prisma.purchaseOrder.update({
-          where: { id: invoice.orderId },
-          data: { status: 'paid' }
-        })
-      ])
-    }
-
-    return payment
   }
 }

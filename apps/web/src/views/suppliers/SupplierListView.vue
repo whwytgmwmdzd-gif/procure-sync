@@ -2,8 +2,12 @@
   <el-card>
     <template #header>
       <div class="toolbar">
-        <span>供应商管理</span>
-        <el-button type="primary" @click="openDialog">新建供应商</el-button>
+        <BusinessHeading code="SUP" title="供应商管理" description="按编码或名称查找供应商，核对联系人与启用状态。" />
+        <div class="toolbar-actions">
+          <el-input v-model="keyword" :disabled="loading" clearable placeholder="供应商编码或名称" @keyup.enter="loadSuppliers" @clear="loadSuppliers" />
+          <el-button :loading="loading" @click="loadSuppliers">查询</el-button>
+          <el-button type="primary" @click="openDialog">新建供应商</el-button>
+        </div>
       </div>
     </template>
 
@@ -45,6 +49,7 @@
 </template>
 
 <script setup lang="ts">
+import BusinessHeading from '@/components/business-heading.vue'
 import { ElMessage } from 'element-plus'
 import { onMounted, reactive, ref } from 'vue'
 
@@ -52,6 +57,8 @@ import { supplierApi, type SupplierRecord } from '@/api/procurement'
 
 /** 供应商列表 */
 const suppliers = ref<SupplierRecord[]>([])
+/** 当前供应商搜索词 */
+const keyword = ref('')
 /** 列表加载状态 */
 const loading = ref(false)
 /** 新建弹窗显示状态 */
@@ -70,7 +77,7 @@ const form = reactive({
 async function loadSuppliers(): Promise<void> {
   loading.value = true
   try {
-    const data = await supplierApi.list()
+    const data = await supplierApi.list(keyword.value.trim() || undefined)
     suppliers.value = data.items
   } finally {
     loading.value = false
@@ -110,4 +117,5 @@ onMounted(loadSuppliers)
   align-items: center;
   justify-content: space-between;
 }
+.toolbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 </style>

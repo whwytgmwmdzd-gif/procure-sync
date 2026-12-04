@@ -1,6 +1,7 @@
 """覆盖无密钥启动、流式失败、向量一致性和文档边界。"""
 
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -9,8 +10,10 @@ from pydantic import SecretStr
 
 from app.config import Settings
 from app.main import app
+from app.schemas.api import ChatMessage
 from app.services.documents import extract_text, split_text
 from app.services.embedding import HashEmbedding, OpenAIEmbedding, create_embedding
+from app.services.rag import build_messages
 
 
 def test_chunking_preserves_text_boundaries():
@@ -41,7 +44,14 @@ def test_hash_embedding_is_deterministic_and_normalized():
 def test_embedding_configuration_is_not_silently_downgraded():
     """远程配置残缺时拒绝写入哈希向量，避免污染已有向量空间。"""
     with pytest.raises(ValueError):
-        create_embedding(Settings(embedding_model="configured"), httpx.AsyncClient())
+        create_embedding(
+            Settings(
+                embedding_base_url="",
+                embedding_api_key=SecretStr(""),
+                embedding_model="configured",
+            ),
+            httpx.AsyncClient(),
+        )
 
 
 def test_remote_embedding_rejects_wrong_dimensions():
@@ -104,7 +114,8 @@ def test_chat_forwards_multiturn_and_streams_chunks():
                     {"role": "user", "content": "你好"},
                     {"role": "assistant", "content": "你好"},
                     {"role": "user", "content": "继续"},
-                ]
+                ],
+                "use_knowledge_base": False,
             },
         )
         asyncio.run(app.state.http.aclose())
@@ -125,12 +136,91 @@ def test_chat_hides_upstream_auth_errors():
             )
         )
         response = client.post(
-            "/api/ai/chat", json={"messages": [{"role": "user", "content": "test"}]}
+            "/api/ai/chat",
+            json={
+                "messages": [{"role": "user", "content": "test"}],
+                "use_knowledge_base": False,
+            },
         )
         asyncio.run(app.state.http.aclose())
         app.state.http = original
         assert "llm_unavailable" in response.text
         assert "sensitive" not in response.text
+
+
+def test_rag_prompt_numbers_sources_and_keeps_history():
+    """片段进入 system 消息并编号，用户和助手历史保持原顺序。"""
+    messages = [
+        ChatMessage(role="user", content="驳回后怎么处理"),
+        ChatMessage(role="assistant", content="请说明问题"),
+        ChatMessage(role="user", content="采购申请"),
+    ]
+    hits = [
+        {
+            "filename": "01-采购申请与审批.md",
+            "chunk_index": 0,
+            "content": "被驳回的申请由原申请人修改并重新提交。",
+            "similarity": 0.71,
+        }
+    ]
+    result = build_messages(messages, hits)
+    assert result[0]["role"] == "system"
+    assert "[1] 来源：01-采购申请与审批.md" in result[0]["content"]
+    assert "[1]" in result[0]["content"]
+    assert [row["role"] for row in result[1:]] == ["user", "assistant", "user"]
+
+
+def test_chat_emits_sources_and_injects_context(monkeypatch):
+    """聊天先发送来源事件，再把同一片段编号后交给上游模型。"""
+    captured = {}
+
+    async def fake_search(pool, provider, query, top_k):
+        """避免单元测试依赖真实数据库和向量服务。"""
+        return {
+            "embedding_provider": provider.identity,
+            "hits": [
+                {
+                    "document_id": "00000000-0000-0000-0000-000000000001",
+                    "filename": "01-采购申请与审批.md",
+                    "chunk_index": 0,
+                    "content": "采购申请被驳回后由原申请人修改并重新提交。",
+                    "meta": {},
+                    "similarity": 0.72,
+                }
+            ],
+        }
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        """记录上游请求体，确认 system 消息携带知识库片段。"""
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            text=(
+                'data: {"choices":[{"delta":{"content":"根据制度[1]，可以重提。"}}]}\n\n'
+                "data: [DONE]\n\n"
+            ),
+        )
+
+    monkeypatch.setattr("app.services.rag.search_documents", fake_search)
+    monkeypatch.setattr(
+        "app.routers.api.create_embedding", lambda settings, client: HashEmbedding(8)
+    )
+    with TestClient(app) as client:
+        app.state.settings = Settings(llm_api_key=SecretStr("test-key"))
+        original = app.state.http
+        app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        response = client.post(
+            "/api/ai/chat",
+            json={"messages": [{"role": "user", "content": "驳回后怎么办"}]},
+        )
+        asyncio.run(app.state.http.aclose())
+        app.state.http = original
+        assert response.status_code == 200
+        assert '"type": "sources"' in response.text
+        assert "01-采购申请与审批.md" in response.text
+        assert "根据制度[1]" in response.text
+        assert captured["body"]["messages"][0]["role"] == "system"
+        assert "[1] 来源：01-采购申请与审批.md" in captured["body"]["messages"][0]["content"]
 
 
 def test_prisma_schema_parameter_is_removed():

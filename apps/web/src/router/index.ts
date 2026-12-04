@@ -13,71 +13,81 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/',
+    name: 'home',
+    component: () => import('@/views/operations/OperationsView.vue'),
+    meta: { title: '采购协同中心' }
+  },
+  {
+    path: '/operations',
+    redirect: '/'
+  },
+  {
+    path: '/admin',
     component: MainLayout,
     redirect: '/dashboard',
     children: [
       {
-        path: 'dashboard',
+        path: '/dashboard',
         name: 'dashboard',
         component: () => import('@/views/DashboardView.vue'),
         meta: { title: '工作台' }
       },
       {
-        path: 'suppliers',
+        path: '/suppliers',
         name: 'suppliers',
         component: () => import('@/views/suppliers/SupplierListView.vue'),
         meta: { title: '供应商管理' }
       },
       {
-        path: 'materials',
+        path: '/materials',
         name: 'materials',
         component: () => import('@/views/materials/MaterialListView.vue'),
         meta: { title: '物料管理' }
       },
       {
-        path: 'purchase-requests',
+        path: '/purchase-requests',
         name: 'purchase-requests',
         component: () => import('@/views/purchase-requests/PurchaseRequestListView.vue'),
         meta: { title: '物料申请' }
       },
       {
-        path: 'rfqs',
+        path: '/rfqs',
         name: 'rfqs',
         component: () => import('@/views/rfqs/RfqListView.vue'),
         meta: { title: '询价单' }
       },
       {
-        path: 'quotations',
+        path: '/quotations',
         name: 'quotations',
         component: () => import('@/views/quotations/QuotationListView.vue'),
         meta: { title: '供应商报价' }
       },
       {
-        path: 'approvals',
+        path: '/approvals',
         name: 'approvals',
         component: () => import('@/views/approvals/ApprovalCenterView.vue'),
         meta: { title: '审批中心' }
       },
       {
-        path: 'orders',
+        path: '/orders',
         name: 'orders',
         component: () => import('@/views/orders/OrderListView.vue'),
         meta: { title: '采购订单' }
       },
       {
-        path: 'inventory',
+        path: '/inventory',
         name: 'inventory',
         component: () => import('@/views/inventory/InventoryView.vue'),
         meta: { title: '采购入库' }
       },
       {
-        path: 'invoices',
+        path: '/invoices',
         name: 'invoices',
         component: () => import('@/views/invoices/InvoiceListView.vue'),
         meta: { title: '采购发票' }
       },
       {
-        path: 'payments',
+        path: '/payments',
         name: 'payments',
         component: () => import('@/views/payments/PaymentListView.vue'),
         meta: { title: '付款录入' }
@@ -105,6 +115,7 @@ router.beforeEach((to) => {
   if (!to.meta.public && !userStore.isLoggedIn) {
     return { name: 'login', query: { redirect: to.fullPath } }
   }
+  if (to.name === 'approvals' && !userStore.canReview) return { name: 'purchase-requests' }
 
   return true
 })

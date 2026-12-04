@@ -13,8 +13,8 @@ export class CreateQuotationDto {
   supplierId!: string
 
   /** 报价总金额 */
-  @IsNumber()
-  @Min(0)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
   totalAmount!: number
 
   /** 报价有效期 */

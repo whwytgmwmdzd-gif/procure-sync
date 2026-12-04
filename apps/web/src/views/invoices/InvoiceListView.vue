@@ -2,7 +2,7 @@
   <el-card>
     <template #header>
       <div class="toolbar">
-        <span>采购发票</span>
+        <BusinessHeading code="06" title="采购发票" description="为已入库订单登记发票，查看开票金额及付款状态。" />
         <el-button type="primary" @click="openDialog()">登记发票</el-button>
       </div>
     </template>
@@ -52,7 +52,7 @@
             <el-option
               v-for="order in invoiceableOrders"
               :key="order.id"
-              :label="`${order.orderNo} ¥${formatMoney(order.totalAmount)}`"
+              :label="`${order.orderNo} 可开票 ¥${formatMoney(order.billableAmount)}`"
               :value="order.id"
             />
           </el-select>
@@ -79,6 +79,7 @@
 </template>
 
 <script setup lang="ts">
+import BusinessHeading from '@/components/business-heading.vue'
 import { ElMessage } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -115,7 +116,7 @@ const router = useRouter()
 
 /** 可开票订单 */
 const invoiceableOrders = computed(() =>
-  orders.value.filter((item) => ['received', 'invoiced'].includes(item.status))
+  orders.value.filter((item) => ['received', 'invoiced'].includes(item.status) && Number(item.billableAmount) > 0)
 )
 
 /** 加载发票与订单 */
@@ -126,10 +127,6 @@ async function loadData(): Promise<void> {
     invoices.value = invoiceData.items
     orders.value = orderData.items
 
-    const orderId = typeof route.query.orderId === 'string' ? route.query.orderId : ''
-    if (orderId) {
-      openDialog(orderId)
-    }
   } finally {
     loading.value = false
   }
@@ -151,7 +148,7 @@ function openDialog(orderId = ''): void {
 function fillAmount(): void {
   const order = orders.value.find((item) => item.id === form.orderId)
   if (order) {
-    form.amount = Number(order.totalAmount)
+    form.amount = Number(order.billableAmount)
   }
 }
 
@@ -181,7 +178,14 @@ function goPayment(row: InvoiceRecord): void {
   router.push({ path: '/payments', query: { invoiceId: row.id } })
 }
 
-onMounted(loadData)
+/** 仅首次进入时处理上游订单，保存后刷新列表不再打开弹窗 */
+onMounted(async () => {
+  await loadData()
+  const orderId = route.query.orderId
+  if (!orderId) return
+  if (invoiceableOrders.value.some((order) => order.id === orderId)) openDialog(String(orderId))
+  else ElMessage.info('该订单不在当前可开票列表中')
+})
 </script>
 
 <style scoped>

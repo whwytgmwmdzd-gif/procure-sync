@@ -14,6 +14,8 @@ export const useUserStore = defineStore('user', () => {
 
   /** 是否已登录 */
   const isLoggedIn = computed(() => Boolean(token.value))
+  /** 审批入口按当前会话角色展示，操作权限由后端复核 */
+  const canReview = computed(() => ['admin', 'approver'].includes(user.value?.role?.code ?? ''))
 
   /** 解析本地缓存的用户信息 */
   function parseUser(): UserDto | null {
@@ -46,5 +48,5 @@ export const useUserStore = defineStore('user', () => {
     localStorage.removeItem(USER_KEY)
   }
 
-  return { token, user, isLoggedIn, setSession, logout }
+  return { token, user, isLoggedIn, canReview, setSession, logout }
 })

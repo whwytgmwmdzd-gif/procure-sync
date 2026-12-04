@@ -14,9 +14,12 @@ class ChatMessage(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    """本轮包含客户端保留的历史消息，不隐式访问业务数据。"""
+    """本轮包含客户端保留的历史消息，可按需检索内部知识库。"""
 
     messages: list[ChatMessage] = Field(min_length=1, max_length=100, description="多轮上下文")
+    use_knowledge_base: bool = Field(
+        default=True, description="是否检索采购知识库并注入引用片段"
+    )
 
 
 class HealthResponse(BaseModel):

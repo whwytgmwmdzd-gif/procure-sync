@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common'
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common'
 import type { Prisma } from '@prisma/client'
 
 import { createDocumentNo } from '../../common/utils/document-number'
@@ -17,13 +17,17 @@ export class OrdersService {
   async findAll() {
     const [items, total] = await Promise.all([
       this.prisma.purchaseOrder.findMany({
-        include: { supplier: true, quotation: true, rfq: true },
+        include: { supplier: true, quotation: true, rfq: true, invoices: { select: { amount: true } } },
         orderBy: { createdAt: 'desc' },
         take: 100
       }),
       this.prisma.purchaseOrder.count()
     ])
-    return { items, total, page: 1, pageSize: 100 }
+    return { items: items.map(({ invoices, ...order }) => ({
+      ...order,
+      /** 金额由订单全部发票计算，不受发票列表分页限制 */
+      billableAmount: invoices.reduce((balance, invoice) => balance.minus(invoice.amount), order.totalAmount).toFixed(2)
+    })), total, page: 1, pageSize: 100 }
   }
 
   /**
@@ -97,8 +101,10 @@ export class OrdersService {
    * @param id 订单 ID
    * @returns 更新后的订单
    */
-  confirm(id: string) {
-    return this.prisma.purchaseOrder.update({ where: { id }, data: { status: 'confirmed' } })
+  async confirm(id: string) {
+    const result = await this.prisma.purchaseOrder.updateMany({ where: { id, status: 'draft' }, data: { status: 'confirmed' } })
+    if (!result.count) throw new ConflictException('订单不存在或已被处理，请刷新后重试')
+    return this.prisma.purchaseOrder.findUniqueOrThrow({ where: { id } })
   }
 
   /**
@@ -111,9 +117,7 @@ export class OrdersService {
     if (!order) {
       throw new NotFoundException('采购订单不存在')
     }
-    if (['received', 'invoiced', 'paid'].includes(order.status)) {
-      throw new BadRequestException('订单已入库，请勿重复操作')
-    }
+    if (order.status !== 'confirmed') throw new BadRequestException('只有已确认的订单可以入库')
 
     const items = Array.isArray(order.items)
       ? (order.items as Array<{ materialId?: string; quantity?: number; materialName?: string }>)
@@ -129,17 +133,12 @@ export class OrdersService {
         remark: `采购入库：${item.materialName ?? ''}`.trim()
       }))
 
-    await this.prisma.$transaction([
-      ...movements.map((movement) => this.prisma.stockMovement.create({ data: movement })),
-      this.prisma.purchaseOrder.update({ where: { id }, data: { status: 'received' } })
-    ])
-
-    if (order.requestId) {
-      await this.prisma.purchaseRequest.update({
-        where: { id: order.requestId },
-        data: { status: 'received' }
-      })
-    }
+    await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.purchaseOrder.updateMany({ where: { id, status: 'confirmed' }, data: { status: 'received' } })
+      if (!claimed.count) throw new ConflictException('订单状态已变化，请刷新后重试')
+      await Promise.all(movements.map((movement) => tx.stockMovement.create({ data: movement })))
+      if (order.requestId) await tx.purchaseRequest.update({ where: { id: order.requestId }, data: { status: 'received' } })
+    })
 
     return this.prisma.purchaseOrder.findUnique({
       where: { id },

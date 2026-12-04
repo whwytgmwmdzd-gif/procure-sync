@@ -261,3 +261,4 @@ export interface StockMovementDto {
   /** 创建时间 */
   createdAt: string
 }
+export type { OperationsDto, StockBalanceDto } from './operations'

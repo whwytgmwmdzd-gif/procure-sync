@@ -12,6 +12,8 @@ const STATUS_TEXT: Record<string, string> = {
   received: '已入库',
   ordered: '已下单',
   invoiced: '已开票',
+  issued: '待付款',
+  partially_paid: '部分付款',
   paid: '已付款',
   pending: '待处理'
 }
@@ -30,6 +32,8 @@ const STATUS_TAG: Record<string, 'success' | 'warning' | 'info' | 'danger' | 'pr
   received: 'success',
   ordered: 'primary',
   invoiced: 'warning',
+  issued: 'warning',
+  partially_paid: 'warning',
   paid: 'success',
   pending: 'info'
 }

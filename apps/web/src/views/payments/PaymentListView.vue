@@ -2,7 +2,7 @@
   <el-card>
     <template #header>
       <div class="toolbar">
-        <span>付款录入</span>
+        <BusinessHeading code="07" title="付款录入" description="按发票未付余额登记付款，核对付款方式和时间。" />
         <el-button type="primary" @click="openDialog()">新增付款</el-button>
       </div>
     </template>
@@ -43,13 +43,13 @@
             <el-option
               v-for="invoice in payableInvoices"
               :key="invoice.id"
-              :label="`${invoice.invoiceNo} ¥${formatMoney(invoice.amount)}`"
+            :label="`${invoice.invoiceNo} 待付 ¥${formatMoney(invoice.remainingAmount)}`"
               :value="invoice.id"
             />
           </el-select>
         </el-form-item>
         <el-form-item label="付款金额" required>
-          <el-input-number v-model="form.amount" :min="0" :precision="2" />
+          <el-input-number v-model="form.amount" :min="0.01" :max="selectedInvoiceBalance" :precision="2" />
         </el-form-item>
         <el-form-item label="付款方式">
           <el-select v-model="form.method" style="width: 100%">
@@ -71,6 +71,7 @@
 </template>
 
 <script setup lang="ts">
+import BusinessHeading from '@/components/business-heading.vue'
 import { ElMessage } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
@@ -100,8 +101,13 @@ const route = useRoute()
 
 /** 可付款发票 */
 const payableInvoices = computed(() =>
-  invoices.value.filter((item) => item.status !== 'paid')
+  invoices.value.filter((item) => item.status !== 'paid' && Number(item.remainingAmount) > 0)
 )
+/** 当前发票未付余额，限制本次付款不超过可付金额 */
+const selectedInvoiceBalance = computed(() => {
+  const invoice = invoices.value.find((item) => item.id === form.invoiceId)
+  return Number(invoice?.remainingAmount ?? invoice?.amount ?? 0)
+})
 
 /** 加载付款与发票 */
 async function loadData(): Promise<void> {
@@ -111,10 +117,6 @@ async function loadData(): Promise<void> {
     payments.value = paymentData.items
     invoices.value = invoiceData.items
 
-    const invoiceId = typeof route.query.invoiceId === 'string' ? route.query.invoiceId : ''
-    if (invoiceId) {
-      openDialog(invoiceId)
-    }
   } finally {
     loading.value = false
   }
@@ -136,7 +138,7 @@ function openDialog(invoiceId = ''): void {
 function fillAmount(): void {
   const invoice = invoices.value.find((item) => item.id === form.invoiceId)
   if (invoice) {
-    form.amount = Number(invoice.amount)
+    form.amount = Number(invoice.remainingAmount ?? invoice.amount)
   }
 }
 
@@ -167,7 +169,14 @@ function methodText(method: string): string {
   return { bank: '银行转账', cash: '现金', other: '其他' }[method] ?? method
 }
 
-onMounted(loadData)
+/** 跳转预选只在首次加载时执行，避免成功登记后重复付款 */
+onMounted(async () => {
+  await loadData()
+  const invoiceId = route.query.invoiceId
+  if (!invoiceId) return
+  if (payableInvoices.value.some((invoice) => invoice.id === invoiceId)) openDialog(String(invoiceId))
+  else ElMessage.info('该发票不在当前待付列表中')
+})
 </script>
 
 <style scoped>

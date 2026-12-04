@@ -20,6 +20,7 @@ from app.schemas.api import (
 )
 from app.services.documents import extract_text, save_document, search_documents, split_text
 from app.services.embedding import create_embedding
+from app.services.rag import build_messages, retrieve_sources
 
 # 所有 AI 接口统一位于独立前缀，便于网关单独路由。
 router = APIRouter(prefix="/api/ai")
@@ -52,18 +53,19 @@ async def health(request: Request) -> dict:
     }
 
 
+def sse_payload(payload: dict) -> str:
+    """把结构化事件编码为统一的 SSE data 帧。"""
+    return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+
+
 def sse_error(code: str, message: str) -> str:
     """错误使用与正常 chunk 相同的 data 帧，前端无需解析堆栈。"""
-    return (
-        "data: "
-        + json.dumps({"error": {"code": code, "message": message}}, ensure_ascii=False)
-        + "\n\n"
-    )
+    return sse_payload({"error": {"code": code, "message": message}})
 
 
 @router.post("/chat")
 async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
-    """按 OpenAI SSE 格式转发增量；客户端中止时释放上游连接。"""
+    """先检索知识库，再按 OpenAI SSE 格式转发增量并附引用来源。"""
     settings = request.app.state.settings
 
     async def stream() -> AsyncIterator[str]:
@@ -72,6 +74,27 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
             yield sse_error("llm_not_configured", "未配置 AI_LLM_API_KEY，请配置模型后重试。")
             yield "data: [DONE]\n\n"
             return
+        query = next(
+            (message.content for message in reversed(body.messages) if message.role == "user"),
+            "",
+        )
+        hits: list[dict] = []
+        if body.use_knowledge_base and query:
+            try:
+                provider = create_embedding(settings, request.app.state.http)
+                hits, sources = await retrieve_sources(
+                    request.app.state.pool,
+                    provider,
+                    query,
+                    settings.kb_top_k,
+                    settings.kb_min_similarity,
+                )
+                if sources:
+                    yield sse_payload({"type": "sources", "sources": sources})
+            except (ValueError, KeyError, TypeError, httpx.HTTPError, DatabaseError, PoolTimeout):
+                yield sse_payload(
+                    {"type": "warning", "message": "知识库检索失败，本轮仅使用通用对话。"}
+                )
         try:
             async with request.app.state.http.stream(
                 "POST",
@@ -80,7 +103,7 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                 json={
                     "model": settings.llm_model,
                     "stream": True,
-                    "messages": [message.model_dump() for message in body.messages],
+                    "messages": build_messages(body.messages, hits),
                 },
             ) as response:
                 response.raise_for_status()

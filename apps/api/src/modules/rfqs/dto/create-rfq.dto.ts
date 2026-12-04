@@ -1,11 +1,10 @@
-import { IsDateString, IsNotEmpty, IsOptional, IsString } from 'class-validator'
+import { IsDateString, IsNotEmpty, IsOptional, IsString, IsUUID } from 'class-validator'
 
 /** 创建询价单参数 */
 export class CreateRfqDto {
-  /** 关联采购申请 ID，提供后自动带出物料明细 */
-  @IsOptional()
-  @IsString()
-  requestId?: string
+  /** 只能从通过审批的原单带出物料明细 */
+  @IsUUID('4', { message: '请选择已审批的采购申请' })
+  requestId!: string
 
   /** 询价标题 */
   @IsString()

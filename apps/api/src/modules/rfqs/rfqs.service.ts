@@ -61,6 +61,9 @@ export class RfqsService {
       if (!request) {
         throw new BadRequestException('关联的采购申请不存在')
       }
+      if (request.status !== 'approved') {
+        throw new BadRequestException('只有审批通过的采购申请可以发起询价')
+      }
       items = request.items.map((item) => ({
         materialId: item.materialId,
         materialName: item.material.name,
@@ -89,7 +92,7 @@ export class RfqsService {
    * @returns 更新后的询价单
    */
   send(id: string) {
-    return this.prisma.rfq.update({ where: { id }, data: { status: 'sent' } })
+    return this.updateStatus(id, 'draft', 'sent')
   }
 
   /**
@@ -98,6 +101,16 @@ export class RfqsService {
    * @returns 更新后的询价单
    */
   close(id: string) {
-    return this.prisma.rfq.update({ where: { id }, data: { status: 'closed' } })
+    return this.updateStatus(id, ['sent', 'quoting'], 'closed')
+  }
+
+  /** 校验询价状态，避免重复发送或关闭已结束的询价 */
+  private async updateStatus(id: string, allowed: string | string[], status: string) {
+    const result = await this.prisma.rfq.updateMany({
+      where: { id, status: Array.isArray(allowed) ? { in: allowed } : allowed },
+      data: { status }
+    })
+    if (!result.count) throw new BadRequestException('询价单不存在或状态已变化，请刷新后重试')
+    return this.findOne(id)
   }
 }

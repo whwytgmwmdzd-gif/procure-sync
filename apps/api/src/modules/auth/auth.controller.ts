@@ -1,4 +1,5 @@
-import { Body, Controller, Post } from '@nestjs/common'
+import { Body, Controller, Headers, Post } from '@nestjs/common'
+import { Public } from '../../common/auth/auth-user'
 
 import { AuthService } from './auth.service'
 import { LoginDto } from './dto/login.dto'
@@ -14,7 +15,14 @@ export class AuthController {
    * @returns 登录结果
    */
   @Post('login')
+  @Public()
   login(@Body() dto: LoginDto) {
     return this.authService.login(dto)
+  }
+
+  /** 退出时立即撤销当前会话 */
+  @Post('logout')
+  logout(@Headers('authorization') authorization: string) {
+    return this.authService.logout(authorization)
   }
 }

@@ -46,10 +46,11 @@ request.interceptors.response.use(
     return response
   },
   (error: AxiosError<ApiResponse<unknown>>) => {
+    if (error.code === 'ERR_CANCELED') return Promise.reject(error)
     const status = error.response?.status
     const message = error.response?.data?.message || error.message || '网络异常，请稍后重试'
 
-    if (status === 401) {
+    if (status === 401 && window.location.pathname !== '/login') {
       const userStore = useUserStore()
       userStore.logout()
       window.location.href = '/login'

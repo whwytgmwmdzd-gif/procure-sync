@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     embedding_model: str = ""
     # pgvector HNSW 的 vector 类型索引最多支持 2000 维。
     embedding_dim: int = Field(default=1024, ge=1, le=2000)
+    # 单轮最多注入的知识库片段数，过多会挤压对话上下文。
+    kb_top_k: int = Field(default=3, ge=1, le=10)
+    # 低于该余弦相似度的片段不进入提示词，避免无关制度干扰回答。
+    kb_min_similarity: float = Field(default=0.45, ge=-1, le=1)
     # 优先使用独立地址，也接受 Prisma 的 DATABASE_URL 并去掉 schema 查询参数。
     database_url: SecretStr = Field(
         default=SecretStr("postgresql://procure:procure@localhost:5432/procure_sync"),

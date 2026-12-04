@@ -13,13 +13,13 @@ export class CreateInvoiceDto {
   invoiceNo?: string
 
   /** 发票金额 */
-  @IsNumber()
-  @Min(0)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01, { message: '发票金额必须大于 0' })
   amount!: number
 
   /** 税额 */
   @IsOptional()
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   taxAmount?: number
 

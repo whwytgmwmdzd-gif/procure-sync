@@ -2,7 +2,7 @@ import type { LoginResponseDto, RoleDto, UserDto } from '@procure-sync/shared'
 import { Injectable, UnauthorizedException } from '@nestjs/common'
 import type { Role, User } from '@prisma/client'
 import bcrypt from 'bcryptjs'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 
 import { PrismaService } from '../../prisma/prisma.service'
 import type { LoginDto } from './dto/login.dto'
@@ -33,11 +33,43 @@ export class AuthService {
       throw new UnauthorizedException('账号或密码错误')
     }
 
+    const accessToken = randomBytes(32).toString('hex')
+    await this.prisma.$transaction([
+      this.prisma.loginSession.deleteMany({ where: { expiresAt: { lte: new Date() } } }),
+      this.prisma.loginSession.create({ data: {
+        tokenHash: this.digest(accessToken), userId: user.id,
+        expiresAt: new Date(Date.now() + 8 * 60 * 60 * 1000)
+      } })
+    ])
     return {
-      accessToken: randomUUID(),
+      accessToken,
       tokenType: 'Bearer',
       user: this.toUserDto(user)
     }
+  }
+
+  /** 登录令牌以摘要检索，数据库中不保存可直接使用的凭据 */
+  private digest(token: string): string {
+    return createHash('sha256').update(token).digest('hex')
+  }
+
+  /** 每次使用会话时核对有效期及账号的当前权限 */
+  async authenticate(authorization?: string) {
+    const token = authorization?.match(/^Bearer ([a-f0-9]{64})$/i)?.[1]
+    const session = token ? await this.prisma.loginSession.findUnique({
+      where: { tokenHash: this.digest(token) },
+      include: { user: { select: { id: true, displayName: true, status: true, role: { select: { code: true } } } } }
+    }) : null
+    if (!session || session.expiresAt <= new Date() || session.user.status !== 'enabled') {
+      throw new UnauthorizedException('登录已失效，请重新登录')
+    }
+    return { id: session.user.id, displayName: session.user.displayName, role: session.user.role.code }
+  }
+
+  /** 仅注销当前终端提交的会话 */
+  async logout(authorization?: string) {
+    const token = authorization?.match(/^Bearer ([a-f0-9]{64})$/i)?.[1]
+    if (token) await this.prisma.loginSession.deleteMany({ where: { tokenHash: this.digest(token) } })
   }
 
   /**

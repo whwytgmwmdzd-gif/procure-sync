@@ -2,7 +2,7 @@
   <el-card>
     <template #header>
       <div class="toolbar">
-        <span>供应商报价与比价</span>
+        <BusinessHeading code="03" title="供应商报价与比价" description="比较同一询价单的供应商报价，选定后生成采购订单。" />
         <el-button type="primary" @click="openDialog">录入报价</el-button>
       </div>
     </template>
@@ -18,7 +18,7 @@
       <el-table-column label="报价金额" width="140">
         <template #default="{ row }">
           <span>¥ {{ formatMoney(row.totalAmount) }}</span>
-          <el-tag v-if="row.id === lowestQuotationId" size="small" type="success" class="lowest">
+          <el-tag v-if="row.status !== 'rejected' && Number(row.totalAmount) === lowestPrices.get(row.rfqId)" size="small" type="success" class="lowest">
             最低价
           </el-tag>
         </template>
@@ -50,13 +50,14 @@
             淘汰
           </el-button>
           <el-button
-            v-if="row.status === 'selected'"
+            v-if="row.status === 'selected' && !row.purchaseOrder"
             size="small"
             type="primary"
             @click="createOrder(row)"
           >
             生成订单
           </el-button>
+          <el-link v-if="row.purchaseOrder" type="primary" @click="router.push('/orders')">已生成订单</el-link>
         </template>
       </el-table-column>
     </el-table>
@@ -107,6 +108,7 @@
 </template>
 
 <script setup lang="ts">
+import BusinessHeading from '@/components/business-heading.vue'
 import { ElMessage } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -146,15 +148,13 @@ const form = reactive({
 const route = useRoute()
 const router = useRouter()
 
-/** 当前最低报价 ID，用于比价提示 */
-const lowestQuotationId = computed(() => {
-  const valid = quotations.value.filter((item) => item.status !== 'rejected')
-  if (!valid.length) {
-    return ''
+/** 分询价单比较有效报价，同价供应商并列显示 */
+const lowestPrices = computed(() => {
+  const prices = new Map<string, number>()
+  for (const item of quotations.value) {
+    if (item.status !== 'rejected') prices.set(item.rfqId, Math.min(prices.get(item.rfqId) ?? Infinity, Number(item.totalAmount)))
   }
-  return valid.reduce((lowest, item) =>
-    Number(item.totalAmount) < Number(lowest.totalAmount) ? item : lowest
-  ).id
+  return prices
 })
 
 /** 加载报价、询价单与供应商 */
@@ -168,8 +168,8 @@ async function loadData(): Promise<void> {
       supplierApi.list()
     ])
     quotations.value = quotationData.items
-    rfqs.value = rfqData.items
-    suppliers.value = supplierData.items
+    rfqs.value = rfqData.items.filter((item) => ['sent', 'quoting'].includes(item.status))
+    suppliers.value = supplierData.items.filter((item) => item.status === 'enabled')
   } finally {
     loading.value = false
   }
@@ -179,7 +179,7 @@ async function loadData(): Promise<void> {
 function openDialog(): void {
   const rfqId = typeof route.query.rfqId === 'string' ? route.query.rfqId : ''
   Object.assign(form, {
-    rfqId,
+    rfqId: rfqs.value.some((item) => item.id === rfqId) ? rfqId : '',
     supplierId: '',
     totalAmount: 0,
     validUntil: '',
@@ -197,7 +197,7 @@ async function createQuotation(): Promise<void> {
 
   saving.value = true
   try {
-    await quotationApi.create({ ...form })
+    await quotationApi.create({ ...form, validUntil: form.validUntil || undefined })
     ElMessage.success('报价已录入')
     dialogVisible.value = false
     await loadData()

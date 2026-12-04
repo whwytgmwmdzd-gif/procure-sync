@@ -1,9 +1,9 @@
-import { IsIn, IsNotEmpty, IsNumber, IsOptional, IsString } from 'class-validator'
+import { IsIn, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator'
 
 /** 创建库存流水参数 */
 export class CreateStockMovementDto {
   /** 物料 ID */
-  @IsString()
+  @IsUUID()
   @IsNotEmpty({ message: '物料不能为空' })
   materialId!: string
 
@@ -12,7 +12,7 @@ export class CreateStockMovementDto {
   type!: 'IN' | 'OUT' | 'ADJUST'
 
   /** 变动数量 */
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 4 })
   quantity!: number
 
   /** 关联单号 */
@@ -20,13 +20,9 @@ export class CreateStockMovementDto {
   @IsString()
   referenceNo?: string
 
-  /** 操作人 ID */
-  @IsOptional()
-  @IsString()
-  operatorId?: string
-
   /** 备注 */
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   remark?: string
 }

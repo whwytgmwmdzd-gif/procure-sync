@@ -17,13 +17,17 @@ export class InvoicesService {
   async findAll() {
     const [items, total] = await Promise.all([
       this.prisma.purchaseInvoice.findMany({
-        include: { order: { include: { supplier: true } } },
+        include: { order: { include: { supplier: true } }, payments: { select: { amount: true } } },
         orderBy: { createdAt: 'desc' },
         take: 100
       }),
       this.prisma.purchaseInvoice.count()
     ])
-    return { items, total, page: 1, pageSize: 100 }
+    return { items: items.map(({ payments, ...invoice }) => ({
+      ...invoice,
+      /** 付款页面只需余额，不暴露每笔付款详情 */
+      remainingAmount: payments.reduce((balance, payment) => balance.minus(payment.amount), invoice.amount).toFixed(2)
+    })), total, page: 1, pageSize: 100 }
   }
 
   /**
@@ -32,32 +36,25 @@ export class InvoicesService {
    * @returns 新建发票
    */
   async create(dto: CreateInvoiceDto) {
-    const order = await this.prisma.purchaseOrder.findUnique({ where: { id: dto.orderId } })
-    if (!order) {
-      throw new BadRequestException('采购订单不存在')
-    }
-    if (!['received', 'invoiced'].includes(order.status)) {
-      throw new BadRequestException('请先完成采购入库再登记发票')
-    }
-
-    const invoice = await this.prisma.purchaseInvoice.create({
-      data: {
-        invoiceNo: dto.invoiceNo || createDocumentNo('INV'),
-        orderId: dto.orderId,
-        amount: dto.amount,
-        taxAmount: dto.taxAmount ?? 0,
-        status: 'issued',
-        issuedAt: new Date(),
-        remark: dto.remark
-      },
-      include: { order: { include: { supplier: true } } }
+    if ((dto.taxAmount ?? 0) > dto.amount) throw new BadRequestException('税额不能超过发票金额')
+    return this.prisma.$transaction(async (tx) => {
+      // 付款也先锁订单，防止并发开票和结清互相覆盖。
+      const claimed = await tx.purchaseOrder.updateMany({
+        where: { id: dto.orderId, status: { in: ['received', 'invoiced'] } }, data: { status: 'invoiced' }
+      })
+      if (!claimed.count) throw new BadRequestException('只能为已入库且未结清的订单开票')
+      const order = await tx.purchaseOrder.findUniqueOrThrow({ where: { id: dto.orderId } })
+      const billed = await tx.purchaseInvoice.aggregate({ where: { orderId: order.id }, _sum: { amount: true } })
+      if (order.totalAmount.minus(billed._sum.amount ?? 0).lt(dto.amount)) {
+        throw new BadRequestException('发票金额超过订单剩余可开票金额')
+      }
+      return tx.purchaseInvoice.create({
+        data: {
+          invoiceNo: dto.invoiceNo || createDocumentNo('INV'), orderId: order.id, amount: dto.amount,
+          taxAmount: dto.taxAmount ?? 0, status: 'issued', issuedAt: new Date(), remark: dto.remark
+        },
+        include: { order: { include: { supplier: true } } }
+      })
     })
-
-    await this.prisma.purchaseOrder.update({
-      where: { id: dto.orderId },
-      data: { status: 'invoiced' }
-    })
-
-    return invoice
   }
 }
