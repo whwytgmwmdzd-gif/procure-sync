@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post } from '@nestjs/common'
+import { Body, Controller, Get, Post, Query } from '@nestjs/common'
 
 import { CreateStockMovementDto } from './dto/create-stock-movement.dto'
 import { InventoryService } from './inventory.service'
@@ -13,6 +13,12 @@ export class InventoryController {
   @Get('movements')
   findMovements() {
     return this.inventoryService.findMovements()
+  }
+
+  /** 查询物料当前结存与安全库存，供库存页和 AI 工具共用 */
+  @Get('summary')
+  findSummary(@Query('keyword') keyword?: string) {
+    return this.inventoryService.findSummary(keyword)
   }
 
   /** 创建库存流水 */

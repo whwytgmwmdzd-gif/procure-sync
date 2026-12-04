@@ -1,11 +1,13 @@
-"""AI 研发接口，不自动执行工具或读取业务数据。"""
+"""AI 接口：知识库检索、Agent 工具对话、写操作确认与调用日志。"""
 
+import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
 import httpx
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from psycopg import Error as DatabaseError
@@ -13,14 +15,19 @@ from psycopg_pool import PoolTimeout
 
 from app.schemas.api import (
     ChatRequest,
+    ConfirmRequest,
     DocumentResponse,
     HealthResponse,
     SearchRequest,
     SearchResponse,
 )
+from app.services.agent import stream_agent
+from app.services.business_api import BusinessAPI, BusinessError
 from app.services.documents import extract_text, save_document, search_documents, split_text
 from app.services.embedding import create_embedding
-from app.services.rag import build_messages, retrieve_sources
+from app.services.rag import retrieve_sources
+from app.services.traces import recent_traces, record_trace
+from app.tools.handlers import failure
 
 # 所有 AI 接口统一位于独立前缀，便于网关单独路由。
 router = APIRouter(prefix="/api/ai")
@@ -37,6 +44,7 @@ async def health(request: Request) -> dict:
             await connection.execute("SELECT 1 FROM ai.chunks LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.sessions LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.messages LIMIT 0")
+            await connection.execute("SELECT 1 FROM ai.tool_traces LIMIT 0")
             cursor = await connection.execute("""
                 SELECT format_type(atttypid, atttypmod) AS type FROM pg_attribute
                 WHERE attrelid = 'ai.chunks'::regclass AND attname = 'embedding'
@@ -53,27 +61,29 @@ async def health(request: Request) -> dict:
     }
 
 
-def sse_payload(payload: dict) -> str:
-    """把结构化事件编码为统一的 SSE data 帧。"""
-    return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+def sse_event(name: str, payload: dict) -> str:
+    """把具名事件编码为 SSE 帧，前端按 event 字段分流。"""
+    return f"event: {name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
 def sse_error(code: str, message: str) -> str:
-    """错误使用与正常 chunk 相同的 data 帧，前端无需解析堆栈。"""
-    return sse_payload({"error": {"code": code, "message": message}})
+    """错误使用具名事件，前端无需解析堆栈。"""
+    return sse_event("error", {"code": code, "message": message})
 
 
 @router.post("/chat")
 async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
-    """先检索知识库，再按 OpenAI SSE 格式转发增量并附引用来源。"""
+    """先检索知识库，再交给 Agent 循环调用工具并流式返回。"""
     settings = request.app.state.settings
+    authorization = request.headers.get("authorization", "")
 
     async def stream() -> AsyncIterator[str]:
         """错误保持 SSE 协议可读，绝不把上游鉴权响应或密钥直接返回。"""
-        if not settings.llm_configured:
-            yield sse_error("llm_not_configured", "未配置 AI_LLM_API_KEY，请配置模型后重试。")
-            yield "data: [DONE]\n\n"
-            return
+        deadline = time.monotonic() + settings.agent_timeout_seconds
+        timeout_message = (
+            f"本轮处理已达到 {settings.agent_timeout_seconds:g} 秒上限，"
+            "请补充信息后重试。"
+        )
         query = next(
             (message.content for message in reversed(body.messages) if message.role == "user"),
             "",
@@ -82,52 +92,123 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
         if body.use_knowledge_base and query:
             try:
                 provider = create_embedding(settings, request.app.state.http)
-                hits, sources = await retrieve_sources(
-                    request.app.state.pool,
-                    provider,
-                    query,
-                    settings.kb_top_k,
-                    settings.kb_min_similarity,
+                hits, sources = await asyncio.wait_for(
+                    retrieve_sources(
+                        request.app.state.pool,
+                        provider,
+                        query,
+                        settings.kb_top_k,
+                        settings.kb_min_similarity,
+                    ),
+                    timeout=max(0.001, deadline - time.monotonic()),
                 )
                 if sources:
-                    yield sse_payload({"type": "sources", "sources": sources})
+                    yield sse_event("sources", {"sources": sources})
             except (ValueError, KeyError, TypeError, httpx.HTTPError, DatabaseError, PoolTimeout):
-                yield sse_payload(
-                    {"type": "warning", "message": "知识库检索失败，本轮仅使用通用对话。"}
-                )
+                yield sse_event("warning", {"message": "知识库检索失败，本轮仅使用通用对话。"})
+            except TimeoutError:
+                yield sse_event("token", {"content": timeout_message})
+                yield "data: [DONE]\n\n"
+                return
         try:
-            async with request.app.state.http.stream(
-                "POST",
-                f"{settings.llm_base_url.rstrip('/')}/chat/completions",
-                headers={"Authorization": f"Bearer {settings.llm_api_key.get_secret_value()}"},
-                json={
-                    "model": settings.llm_model,
-                    "stream": True,
-                    "messages": build_messages(body.messages, hits),
-                },
-            ) as response:
-                response.raise_for_status()
-                async for line in response.aiter_lines():
+            async with asyncio.timeout(max(0.001, deadline - time.monotonic())):
+                async for name, payload in stream_agent(
+                    settings,
+                    request.app.state.http,
+                    request.app.state.pool,
+                    request.app.state.confirmations,
+                    body.messages,
+                    hits,
+                    authorization,
+                    deadline=deadline,
+                ):
                     if await request.is_disconnected():
                         return
-                    if line.startswith("data:"):
-                        payload = line[5:].strip()
-                        if payload == "[DONE]":
-                            yield "data: [DONE]\n\n"
-                            return
-                        event = json.loads(payload)
-                        if "error" in event:
-                            raise ValueError("上游模型返回错误")
-                        yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
-        except (httpx.HTTPError, ValueError):
-            yield sse_error("llm_unavailable", "模型服务调用失败，请检查模型配置、网络或额度。")
-        yield "data: [DONE]\n\n"
+                    yield sse_event(name, payload)
+        except TimeoutError:
+            yield sse_event("token", {"content": timeout_message})
+        except Exception:
+            # 未预期异常只返回稳定错误码，详细堆栈留在服务端日志。
+            yield sse_error("agent_failed", "AI 助手处理失败，请稍后重试。")
+        finally:
+            yield "data: [DONE]\n\n"
 
     return StreamingResponse(
         stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.post("/confirm")
+async def confirm(body: ConfirmRequest, request: Request) -> dict:
+    """用户确认后才真正调用业务接口创建采购申请。"""
+    settings = request.app.state.settings
+    if not body.confirmed:
+        return failure("confirmation_required", "请先在确认卡片上确认创建。")
+    authorization = request.headers.get("authorization", "")
+    token_status, pending = await request.app.state.confirmations.consume(
+        body.token, authorization
+    )
+    if token_status == "forbidden":
+        return failure("confirmation_forbidden", "确认凭证与当前登录账号不匹配，请重新生成草案。")
+    if token_status == "expired" or pending is None:
+        return failure("confirmation_expired", "确认凭证不存在、已使用或已过期，请重新生成草案。")
+
+    started = time.perf_counter()
+    business = BusinessAPI(request.app.state.http, settings.api_base_url)
+    try:
+        created = await business.post("/purchase-requests", authorization, pending.payload)
+    except BusinessError as error:
+        await record_trace(
+            request.app.state.pool,
+            trace_id=pending.trace_id,
+            tool_name=pending.tool_name,
+            arguments=pending.preview,
+            status="confirm_failed",
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            error={"code": error.code, "message": error.message},
+        )
+        return failure(error.code, error.message)
+    except Exception:
+        await record_trace(
+            request.app.state.pool,
+            trace_id=pending.trace_id,
+            tool_name=pending.tool_name,
+            arguments=pending.preview,
+            status="confirm_failed",
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            error={"code": "internal_error", "message": "确认创建失败"},
+        )
+        return failure("internal_error", "确认创建失败，请稍后重试。")
+
+    await record_trace(
+        request.app.state.pool,
+        trace_id=pending.trace_id,
+        tool_name=pending.tool_name,
+        arguments=pending.preview,
+        status="confirmed",
+        duration_ms=int((time.perf_counter() - started) * 1000),
+    )
+    return {"ok": True, "data": {"request": created}, "error": None}
+
+
+@router.get("/traces")
+async def tool_traces(
+    request: Request, limit: int = Query(default=20, ge=1, le=100)
+) -> dict:
+    """返回最近工具调用记录，供开发联调与评估排查。"""
+    business = BusinessAPI(request.app.state.http, request.app.state.settings.api_base_url)
+    try:
+        user = await business.get("/auth/session", request.headers.get("authorization", ""))
+    except BusinessError as error:
+        raise HTTPException(error.status_code or 502, error.message) from error
+    if user.get("role") != "admin":
+        raise HTTPException(403, "仅管理员可查询工具调用日志")
+    try:
+        return {"items": await recent_traces(request.app.state.pool, limit)}
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 数据库不可用，请检查连接并执行初始化脚本") from error
 
 
 @router.post("/documents", response_model=DocumentResponse, status_code=201)

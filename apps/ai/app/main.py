@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.db.connection import create_pool
 from app.routers.api import router
+from app.services.confirmations import ConfirmationStore
 
 
 @asynccontextmanager
@@ -17,6 +18,10 @@ async def lifespan(application: FastAPI):
     # 应用状态只持有依赖对象，不保存跨用户聊天历史。
     application.state.settings = get_settings()
     application.state.pool = create_pool()
+    # 写入类工具的确认凭证默认保存在单进程内存，重启后自动失效。
+    application.state.confirmations = ConfirmationStore(
+        application.state.settings.confirm_ttl_seconds
+    )
     async with application.state.pool:
         async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10)) as client:
             application.state.http = client

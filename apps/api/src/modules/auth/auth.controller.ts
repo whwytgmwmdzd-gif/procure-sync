@@ -1,5 +1,5 @@
-import { Body, Controller, Headers, Post } from '@nestjs/common'
-import { Public } from '../../common/auth/auth-user'
+import { Body, Controller, Get, Headers, Post } from '@nestjs/common'
+import { CurrentUser, Public, type AuthUser } from '../../common/auth/auth-user'
 
 import { AuthService } from './auth.service'
 import { LoginDto } from './dto/login.dto'
@@ -18,6 +18,12 @@ export class AuthController {
   @Public()
   login(@Body() dto: LoginDto) {
     return this.authService.login(dto)
+  }
+
+  /** 返回已经过会话守卫验证的账号身份，供 AI 服务查询调用日志时鉴权。 */
+  @Get('session')
+  session(@CurrentUser() user: AuthUser) {
+    return user
   }
 
   /** 退出时立即撤销当前会话 */

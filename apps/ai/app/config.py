@@ -58,6 +58,14 @@ class Settings(BaseSettings):
     )
     # 未来工具只允许经由此业务 API 读取数据。
     api_base_url: str = "http://localhost:3000/api"
+    # 单轮对话最多允许的模型工具调用次数，防止循环失控。
+    agent_max_tool_calls: int = Field(default=5, ge=1, le=5)
+    # 整轮对话的墙钟上限，包含模型与工具耗时。
+    agent_timeout_seconds: float = Field(default=30, gt=0, le=30)
+    # 单个工具默认超时，业务接口慢时尽快把结构化错误交还模型。
+    tool_timeout_seconds: float = Field(default=8, gt=0, le=120)
+    # 写入类工具确认 token 的有效期，过期后需要重新生成草案。
+    confirm_ttl_seconds: int = Field(default=300, ge=30, le=3600)
     # 服务版本与发布包版本对应。
     version: str = "0.1.0"
 

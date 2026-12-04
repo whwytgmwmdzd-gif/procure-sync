@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 
 class ChatMessage(BaseModel):
-    """无工具执行权限的普通多轮对话消息。"""
+    """客户端保留的多轮对话消息，工具结果不会由客户端回传。"""
 
     role: Literal["system", "user", "assistant"] = Field(description="消息角色")
     content: str = Field(min_length=1, max_length=30000, description="消息文本")
@@ -19,6 +19,20 @@ class ChatRequest(BaseModel):
     messages: list[ChatMessage] = Field(min_length=1, max_length=100, description="多轮上下文")
     use_knowledge_base: bool = Field(
         default=True, description="是否检索采购知识库并注入引用片段"
+    )
+
+
+class ConfirmRequest(BaseModel):
+    """写入类工具的一次性确认参数。"""
+
+    token: str = Field(
+        min_length=1,
+        max_length=200,
+        description="create_purchase_request_draft 返回的待确认 token",
+    )
+    confirmed: bool = Field(
+        default=True,
+        description="必须为 true，表示用户已在确认卡片上明确同意创建",
     )
 
 

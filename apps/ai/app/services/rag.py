@@ -18,6 +18,17 @@ SYSTEM_PROMPT = (
     "片段没有覆盖的内容要明确说明，不要编造制度、金额、库存或审批状态。"
 )
 
+# 开启工具后补充调用边界，避免模型把制度文档当成实时业务数据。
+TOOL_PROMPT = (
+    "你可以调用采购业务工具获取实时数据或生成待确认草案。"
+    "制度、流程、权限、资质解释类问题优先依据知识库片段回答；"
+    "库存、供应商、申请单状态等实时数据必须先调用工具，不能凭片段或常识猜测。"
+    "创建采购申请必须先调用 create_purchase_request_draft，该工具只生成待确认草案，不会落库；"
+    "必须在回答中提醒用户点击确认卡片后才会真正创建。"
+    "工具返回 ok=false 时，把 error.message 如实转述给用户，不要编造成功结果；"
+    "缺少物料、数量或单号时先向用户追问，不要连续重复调用同一工具。"
+)
+
 
 async def retrieve_sources(
     pool: AsyncConnectionPool,
@@ -53,10 +64,12 @@ async def retrieve_sources(
 
 
 def build_messages(
-    messages: list[ChatMessage], hits: list[dict[str, Any]]
+    messages: list[ChatMessage], hits: list[dict[str, Any]], tool_enabled: bool = False
 ) -> list[dict[str, Any]]:
     """把编号片段放入 system 消息，用户与助手历史保持原顺序。"""
     sections = [SYSTEM_PROMPT]
+    if tool_enabled:
+        sections.append(TOOL_PROMPT)
     if hits:
         blocks = [
             f"[{index}] 来源：{hit['filename']}（片段 {hit['chunk_index']}）\n{hit['content']}"

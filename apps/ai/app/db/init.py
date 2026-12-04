@@ -68,7 +68,25 @@ def initialize() -> None:
             CREATE INDEX IF NOT EXISTS messages_session_created_idx
             ON ai.messages (session_id, created_at)
         """)
-    print(f"AI schema 初始化成功：4 张表，embedding=vector({dim})")
+        # 工具调用日志只落在 AI schema，业务数据仍由 NestJS 管理。
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ai.tool_traces (
+                id uuid PRIMARY KEY,
+                trace_id uuid NOT NULL,
+                tool_name text NOT NULL,
+                arguments jsonb NOT NULL DEFAULT '{}',
+                status text NOT NULL,
+                duration_ms integer NOT NULL DEFAULT 0,
+                token_usage integer,
+                error jsonb,
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS tool_traces_created_idx
+            ON ai.tool_traces (created_at DESC)
+        """)
+    print(f"AI schema 初始化成功：5 张表，embedding=vector({dim})")
 
 
 if __name__ == "__main__":

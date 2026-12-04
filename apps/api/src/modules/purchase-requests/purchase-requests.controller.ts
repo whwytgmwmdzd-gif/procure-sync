@@ -16,6 +16,12 @@ export class PurchaseRequestsController {
     return this.purchaseRequestsService.findAll(user)
   }
 
+  /** 按业务单号查询采购申请，供 AI 工具与人工核对使用 */
+  @Get('by-no/:requestNo')
+  findByNo(@Param('requestNo') requestNo: string, @CurrentUser() user: AuthUser) {
+    return this.purchaseRequestsService.findByNo(requestNo, user)
+  }
+
   /** 查询采购申请详情 */
   @Get(':id')
   findOne(@Param('id') id: string, @CurrentUser() user: AuthUser) {

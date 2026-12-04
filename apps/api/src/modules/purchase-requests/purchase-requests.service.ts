@@ -68,6 +68,30 @@ export class PurchaseRequestsService {
   }
 
   /**
+   * 按申请单号查询详情
+   * @param requestNo 业务单号
+   * @param user 当前登录账号，普通申请人只能查看本人单据
+   * @returns 申请详情与审批记录
+   */
+  async findByNo(requestNo: string, user: AuthUser) {
+    const request = await this.prisma.purchaseRequest.findUnique({
+      where: { requestNo, ...(canReview(user) ? {} : { applicantId: user.id }) },
+      include: {
+        applicant: { select: { displayName: true } },
+        items: { include: { material: true } },
+        approvals: {
+          orderBy: { createdAt: 'desc' },
+          include: { approver: { select: { displayName: true } } }
+        }
+      }
+    })
+    if (!request) {
+      throw new NotFoundException('采购申请不存在')
+    }
+    return request
+  }
+
+  /**
    * 创建采购申请
    * @param dto 创建参数
    * @returns 新建采购申请

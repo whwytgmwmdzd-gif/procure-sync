@@ -74,7 +74,7 @@ def test_remote_embedding_rejects_wrong_dimensions():
 
 
 def test_chat_without_key_is_readable_sse():
-    """没有真实 Key 时仍启动，并返回明确错误帧与结束标记。"""
+    """没有真实 Key 时切换到确定性演示 Agent，仍返回可读的 SSE。"""
     with TestClient(app) as client:
         app.state.settings = Settings(llm_api_key=SecretStr(""))
         response = client.post(
@@ -82,7 +82,9 @@ def test_chat_without_key_is_readable_sse():
         )
         assert response.status_code == 200
         assert "text/event-stream" in response.headers["content-type"]
-        assert "llm_not_configured" in response.text
+        assert "event: warning" in response.text
+        assert "演示 Agent" in response.text
+        assert "event: token" in response.text
         assert "data: [DONE]" in response.text
         assert client.post("/api/ai/chat", json={"messages": []}).status_code == 422
 
@@ -216,9 +218,11 @@ def test_chat_emits_sources_and_injects_context(monkeypatch):
         asyncio.run(app.state.http.aclose())
         app.state.http = original
         assert response.status_code == 200
-        assert '"type": "sources"' in response.text
+        assert "event: sources" in response.text
+        assert '"sources":' in response.text
         assert "01-采购申请与审批.md" in response.text
         assert "根据制度[1]" in response.text
+        assert captured["body"]["tools"]
         assert captured["body"]["messages"][0]["role"] == "system"
         assert "[1] 来源：01-采购申请与审批.md" in captured["body"]["messages"][0]["content"]
 

@@ -28,6 +28,55 @@ export class InventoryService {
   }
 
   /**
+   * 查询物料当前结存与安全库存
+   * @param keyword 物料编码或名称关键字
+   * @returns 每个物料的结存、安全库存、是否低于阈值与缺口数量
+   */
+  async findSummary(keyword?: string) {
+    const where = keyword
+      ? {
+          OR: [{ code: { contains: keyword } }, { name: { contains: keyword } }]
+        }
+      : undefined
+    const [materials, sums] = await Promise.all([
+      this.prisma.material.findMany({ where, orderBy: { code: 'asc' }, take: 100 }),
+      this.prisma.stockMovement.groupBy({ by: ['materialId', 'type'], _sum: { quantity: true } })
+    ])
+
+    // OUT 扣减，IN 与带符号的 ADJUST 累加，与库存流水的结存算法保持一致。
+    const balances = new Map<string, Prisma.Decimal>()
+    for (const row of sums) {
+      const quantity = row._sum.quantity ?? new Prisma.Decimal(0)
+      const delta = row.type === 'OUT' ? quantity.negated() : quantity
+      balances.set(row.materialId, (balances.get(row.materialId) ?? new Prisma.Decimal(0)).plus(delta))
+    }
+
+    return {
+      items: materials.map((material) => {
+        const balance = balances.get(material.id) ?? new Prisma.Decimal(0)
+        const safetyStock = material.safetyStock === null ? null : Number(material.safetyStock)
+        const belowSafety = safetyStock !== null && balance.lessThan(safetyStock)
+        return {
+          materialId: material.id,
+          code: material.code,
+          name: material.name,
+          spec: material.spec,
+          unit: material.unit,
+          status: material.status,
+          balance: Number(balance),
+          safetyStock,
+          belowSafety,
+          // 缺口只对已配置安全库存且低于阈值的物料计算。
+          shortage: belowSafety ? Number(new Prisma.Decimal(safetyStock).minus(balance)) : 0
+        }
+      }),
+      total: materials.length,
+      page: 1,
+      pageSize: 100
+    }
+  }
+
+  /**
    * 创建库存流水
    * @param dto 流水参数
    * @returns 新建流水
