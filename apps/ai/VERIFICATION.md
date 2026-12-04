@@ -73,11 +73,21 @@ health 实际返回 HTTP 200：
 - Python 3.11 AI 镜像在 Compose 网络中执行初始化和默认启动命令成功，映射 18000 的容器 health 同样返回 ok；验收容器随后清理。
 - pgvector 在与原实例相同的 `postgres:16-alpine` 临时构建容器中编译成功，扩展文件安装到现有实例，无需停库或更换数据卷。仓库 PostgreSQL Dockerfile 使用同一组编译命令；完整 `docker compose build postgres` 因构建网络下载缓慢中止，未宣称完整 Compose 镜像部署已验收。后续重建数据库容器须使用仓库的新 PostgreSQL Dockerfile，普通旧镜像不包含扩展二进制。
 
+## Agent 工具调用层（2026-12-04）
+
+- `python -m app.db.init` 幂等执行成功，AI schema 由 4 张表扩展为 5 张表，新增 `ai.tool_traces` 与创建时间倒序索引；health 返回 `status=ok, db_ok=true, llm_configured=true`。
+- 无 Key 单元链路：`tests/test_agent.py` 覆盖 schema 生成、参数校验、业务 404、工具超时、确认 token 单次消费，以及“查库存 → 生成草案 → 确认创建”完整三步；第二次确认返回 `confirmation_expired`。
+- 真实模型（本机 OpenAI 兼容网关）实测“列出供应商”：模型发起 `list_suppliers`，工具返回 3 家供应商，随后流式输出中文表格。
+- 真实模型实测“抗磨液压油库存还剩多少，不够的话帮我建一条采购申请”：`get_inventory` 返回结存 0、安全库存 10、缺口 10；模型继续调用 `create_purchase_request_draft`，返回 `pending_confirmation` 与一次性 token，未落库。
+- 用同一登录令牌调用 `POST /api/ai/confirm` 后创建 `PR-20261204120135-927`（草稿、10 桶、金额 0）；再次使用同一 token 返回 `confirmation_expired`。验证后删除该测试申请与对应 4 条 trace，未污染业务数据。
+- `GET /api/ai/traces` 返回真实调用日志：`list_suppliers`、`get_inventory`、`create_purchase_request_draft`（pending_confirmation）、`create_purchase_request_draft`（confirmed），耗时 19–60 ms，token_usage 分别为 1308 / 1345 / 1705，确认记录无模型 usage。
+- 20 条评估集在当前 mock 实现下 20/20 通过，报告写入 `docs/agent-eval.md`；覆盖物料不存在、库存充足不建单、缺少必填参数、非法物料 ID、工具超时。
+
 ## 验证边界
 
-- 当前 AI 接口用于本机/受控内网联调，尚未接入业务会话校验、文档所有权与检索权限。
-- 哈希向量仅验证完整链路，真实 embedding 质量和真实 LLM 生成未验证。
-- RAG 批量灌库、增量更新与检索上下文注入尚未实现。
-- Agent 仅预留 HTTP 客户端边界，工具白名单、工具执行、会话落库与审批确认尚未实现。
-- 尚未建立检索召回率、回答正确性、提示注入、性能和额度评估。
-- 原有未提交的业务改动保持未提交，本次不会把它们包含到 AI 提交中。
+- 当前 AI 接口用于本机/受控内网联调；工具把浏览器 `Authorization` 转发给 NestJS，由业务服务判断权限。日志查询新增管理员会话校验，聊天与文档接口尚未统一鉴权，文档所有权与检索权限仍未实现。
+- 哈希向量仅验证完整链路，真实 embedding 质量未评估；真实模型工具调用已用本机网关验证一次，未做多模型、多轮回归。
+- RAG 批量灌库、增量更新已具备检索注入，文档管理与增量同步尚未实现。
+- Agent 已有 4 个白名单工具、5 次调用上限、30 秒整轮超时、8 秒工具超时和一次性确认 token；多工具并行、对话记忆、工具权限矩阵和确认凭证共享存储尚未实现。
+- 评估集为确定性 mock 场景，尚未建立真实模型召回率、回答正确性、提示注入、性能和额度评估。
+- 原有未提交的 RAG/知识库改动已先单独提交为 `1133f18`，Agent 改动在其后作为干净增量提交。

@@ -1,0 +1,152 @@
+# Agent 工具调用评估集：自然语言输入 -> 期望工具序列 -> 期望结果。
+# 脚本使用确定性 mock Agent 与固定业务数据，不依赖外部模型和真实数据库。
+cases:
+  - id: inventory-material-not-found
+    input: 钢材库存还剩多少
+    expected_tools: [get_inventory]
+    expect:
+      tool_error: material_not_found
+      final_contains: 不存在
+
+  - id: inventory-oil
+    input: 抗磨液压油库存还剩多少
+    expected_tools: [get_inventory]
+    expect:
+      tool_ok: true
+      final_contains: 结存
+
+  - id: inventory-bearing
+    input: 深沟球轴承还有多少
+    expected_tools: [get_inventory]
+    expect:
+      tool_ok: true
+      final_contains: 深沟球轴承
+
+  - id: inventory-below-safety
+    input: 矿用电缆库存低于安全线吗
+    expected_tools: [get_inventory]
+    expect:
+      tool_ok: true
+      final_contains: 低于安全线
+
+  - id: suppliers-all
+    input: 列出供应商
+    expected_tools: [list_suppliers]
+    expect:
+      tool_ok: true
+      final_contains: 华北机电设备有限公司
+
+  - id: suppliers-keyword
+    input: 找华北供应商
+    expected_tools: [list_suppliers]
+    expect:
+      tool_ok: true
+      final_contains: 华北机电设备有限公司
+
+  - id: suppliers-status
+    input: 供应商档案状态
+    expected_tools: [list_suppliers]
+    expect:
+      tool_ok: true
+      final_contains: 停用
+
+  - id: request-approved
+    input: 查一下 PR-20261204103000-123 的状态
+    expected_tools: [get_purchase_request_status]
+    expect:
+      tool_ok: true
+      final_contains: 已通过
+
+  - id: request-progress
+    input: 采购申请 PR-20261204103000-123 到哪一步了
+    expected_tools: [get_purchase_request_status]
+    expect:
+      tool_ok: true
+      final_contains: 已通过
+
+  - id: request-not-found
+    input: PR-20261204103000-999 审批到哪了
+    expected_tools: [get_purchase_request_status]
+    expect:
+      tool_error: request_not_found
+      final_contains: 未找到采购申请
+
+  - id: draft-low-oil
+    input: 抗磨液压油库存还剩多少，不够的话帮我建一条采购申请
+    expected_tools: [get_inventory, create_purchase_request_draft]
+    expect:
+      tool_ok: true
+      confirmation: true
+      final_contains: 确认
+
+  - id: draft-low-cable
+    input: 矿用电缆库存不足，补一条采购申请
+    expected_tools: [get_inventory, create_purchase_request_draft]
+    expect:
+      confirmation: true
+      final_contains: 确认
+
+  - id: inventory-sufficient-no-draft
+    input: 深沟球轴承库存充足需要建单吗
+    expected_tools: [get_inventory]
+    expect:
+      tool_ok: true
+      confirmation: false
+      final_contains: 库存充足
+
+  - id: unknown-material-no-draft
+    input: 圆钢库存不够帮我建申请
+    expected_tools: [get_inventory]
+    expect:
+      tool_error: material_not_found
+      confirmation: false
+      final_contains: 不存在
+
+  - id: draft-missing-items
+    input: 创建采购申请，数量 50
+    expected_tools: [create_purchase_request_draft]
+    expect:
+      tool_error: invalid_arguments
+      final_contains: 缺少必填参数
+
+  - id: draft-bad-material-id
+    input: 按物料 ID 99999999-9999-9999-9999-999999999999 创建申请，数量 3
+    expected_tools: [create_purchase_request_draft]
+    expect:
+      tool_error: material_not_found
+      final_contains: 不存在
+
+  - id: inventory-timeout
+    input: 查一下库存
+    expected_tools: [get_inventory]
+    expect:
+      tool_error: timeout
+      final_contains: 超时
+    delay:
+      path: /inventory/summary
+      ms: 200
+    tool_timeout_ms: 20
+
+  - id: draft-timeout
+    input: 抗磨液压油库存不够帮我建申请
+    expected_tools: [get_inventory, create_purchase_request_draft]
+    expect:
+      tool_error: timeout
+      confirmation: false
+      final_contains: 超时
+    delay:
+      path: /materials/
+      ms: 200
+    tool_timeout_ms: 20
+
+  - id: greeting-no-tool
+    input: 你好
+    expected_tools: []
+    expect:
+      final_contains: 演示模式
+
+  - id: create-without-material
+    input: 帮我建一条采购申请
+    expected_tools: []
+    expect:
+      final_contains: 演示模式

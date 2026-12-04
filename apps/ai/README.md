@@ -1,6 +1,46 @@
 # AI 服务
 
-Python 3.11+ / FastAPI / Pydantic v2，提供通用对话和采购知识库检索增强问答。业务数据只能通过 `services/business_api.py` 调用 NestJS HTTP 接口；本服务仅读写 PostgreSQL 的 `ai` schema。当前没有注册或执行 Agent 工具，聊天只注入检索片段，不直接查询采购业务表。
+Python 3.11+ / FastAPI / Pydantic v2，提供通用对话、采购知识库检索增强问答和 Agent 工具调用。聊天会按问题类型选择 RAG 或工具：制度类问题注入知识库片段，库存、供应商、申请状态和建单走工具。业务数据只能通过 `services/business_api.py` 调用 NestJS HTTP 接口；本服务仅读写 PostgreSQL 的 `ai` schema，不直连采购业务表。
+
+## Agent 架构
+
+```text
+浏览器 AI 浮层
+   │  POST /api/ai/chat（SSE，转发 Authorization）
+   ▼
+FastAPI 路由 ──► RAG 检索（pgvector，ai schema）
+   │
+   ▼
+手写 ReAct 循环（最多 5 次工具调用 / 整轮 30 秒）
+   │  tools 声明 + messages
+   ▼
+LLM（OpenAI 兼容 function calling）
+   │  tool_call / tool_result
+   ▼
+Tool Runtime（参数校验、8 秒超时、错误转换、确认 token、trace）
+   │  GET /inventory/summary、GET /suppliers、GET /purchase-requests/by-no/:no
+   │  POST /purchase-requests（仅确认后）
+   ▼
+NestJS API（登录会话、角色权限、业务规则）
+   │
+   ▼
+PostgreSQL（public 业务表 + ai.tool_traces 调用日志）
+```
+
+没有配置 `AI_LLM_API_KEY` 时自动切换到确定性 mock Agent：按关键词匹配固定工具序列，仍会真实调用 NestJS 接口并生成待确认草案，保证无 Key 也能演示和测试。
+
+## 工具清单
+
+所有参数使用 Pydantic 模型生成 JSON Schema，返回值统一为 `{"ok": true/false, "data": ..., "error": {"code","message"}}`；错误信息为模型可读中文，例如「物料『钢材』不存在，可选：抗磨液压油、深沟球轴承」。
+
+| 工具 | 类型 | 参数 | 说明 |
+| --- | --- | --- | --- |
+| `get_inventory` | 只读，直接执行 | `material_name?` | 查物料结存、安全库存、是否低于阈值和缺口 |
+| `list_suppliers` | 只读，直接执行 | `keyword?` | 列供应商及启用/停用状态 |
+| `get_purchase_request_status` | 只读，直接执行 | `request_no` | 查申请单阶段、明细与审批记录 |
+| `create_purchase_request_draft` | 写入，必须确认 | `items[]`、`supplier_id?`、`remark?` | 校验物料/供应商并生成待确认草案，不落库 |
+
+采购申请模型没有供应商外键，`supplier_id` 只写入申请事由备忘，避免伪造不存在的关联。写入工具第一次执行只返回 `pending_confirmation` 和一次性 token；`POST /api/ai/confirm` 校验 token 与当前登录令牌后才调用 NestJS 创建申请。
 
 ## 本地启动
 
@@ -31,7 +71,11 @@ Linux/macOS 使用 `.venv/bin/python`。也可使用 `uv venv --python 3.11`、`
 | `AI_CHUNK_SIZE` / `AI_CHUNK_OVERLAP` | `800` / `120`，单位是字符，重叠必须小于块大小 |
 | `AI_MAX_UPLOAD_BYTES` | `10485760`，默认最大 10 MiB，最多 2000 个片段 |
 | `AI_CORS_ORIGINS` | localhost / 127.0.0.1 的 5173、8080 端口，多个来源用逗号分隔 |
-| `AI_API_BASE_URL` | `http://localhost:3000/api`，未来工具固定访问的业务服务 |
+| `AI_API_BASE_URL` | `http://localhost:3000/api`，Agent 工具固定访问的业务服务 |
+| `AI_AGENT_MAX_TOOL_CALLS` | `5`，单轮最多工具调用次数，超限返回“请补充信息” |
+| `AI_AGENT_TIMEOUT_SECONDS` | `30`，整轮对话墙钟上限，包含模型与工具耗时 |
+| `AI_TOOL_TIMEOUT_SECONDS` | `8`，单个工具默认超时 |
+| `AI_CONFIRM_TTL_SECONDS` | `300`，写入类工具确认 token 有效期 |
 | `VITE_AI_BASE_URL` | 本地前端默认 `http://localhost:8000`；Compose 默认 `/` 走 Nginx 同源代理，属于构建时配置 |
 
 哈希向量仅用于确定性联调，不具备真实语义理解。远程 embedding 请求携带 `model`、`input`、`dimensions`，供应商需支持指定维度。配置残缺或维度不符会报错，不自动降级；更换模型/地址后只搜索同一提供方数据，需重新上传文档。更换维度需显式迁移并重新嵌入，初始化命令会拒绝修改旧向量列。
@@ -54,7 +98,7 @@ CPU 模式仍使用真实 bge-m3 向量，但速度取决于 CPU 性能。恢复
 以下命令适用于 Bash；Windows PowerShell 请使用 `curl.exe`，并将 JSON 保存为 UTF-8 文件后用 `--data-binary @request.json` 传入，避免命令行引号转义。
 
 ```bash
-# 存活检查始终返回 200，db_ok 检查四张 AI 表和向量维度
+# 存活检查始终返回 200，db_ok 检查五张 AI 表和向量维度
 curl http://localhost:8000/api/ai/health
 
 # SSE：默认检索知识库，保持多个 messages 即可多轮对话；-N 关闭 curl 输出缓冲
@@ -75,38 +119,103 @@ curl http://localhost:8000/api/ai/documents \
 curl http://localhost:8000/api/ai/search \
   -H 'Content-Type: application/json' \
   -d '{"query":"采购申请审批","top_k":3}'
+
+# Agent 工具对话：Authorization 必须是当前登录会话，工具会原样转发给 NestJS
+curl -N http://localhost:8000/api/ai/chat \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"messages":[{"role":"user","content":"抗磨液压油库存还剩多少，不够的话帮我建一条采购申请"}],"use_knowledge_base":false}'
+
+# 从 tool_result 帧取出 confirmation.token 后确认创建，token 只能用一次
+curl http://localhost:8000/api/ai/confirm \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"token":"<confirmation.token>","confirmed":true}'
+
+# 最近 20 条工具调用日志，含参数摘要、耗时、状态与 token 消耗
+curl 'http://localhost:8000/api/ai/traces?limit=20' -H "Authorization: Bearer $TOKEN"
 ```
 
 | 接口 | 成功返回 |
 | --- | --- |
 | `GET /api/ai/health` | `{status, llm_configured, db_ok, version}`；数据库未初始化时 `degraded` |
-| `POST /api/ai/chat` | `text/event-stream`，可先收到 `sources` 引用帧，再收到 OpenAI `choices[].delta.content` 帧，最后 `data: [DONE]` |
+| `POST /api/ai/chat` | `text/event-stream`，依次可能收到 `sources`、`tool_call`、`tool_result`、`token`、`warning`、`error` 事件，最后 `data: [DONE]` |
+| `POST /api/ai/confirm` | `{ok, data: {request}, error}`；token 一次性且需与生成草案时的登录令牌一致 |
+| `GET /api/ai/traces` | 管理员会话可查 `{items: [...]}`，最近 20 条工具调用日志，可用 `limit` 调整到 1–100 |
 | `POST /api/ai/documents` | HTTP 201，`{id, filename, chunk_count, embedding_provider}` |
 | `POST /api/ai/search` | `{embedding_provider, hits: [{document_id, filename, chunk_index, content, similarity, meta}]}` |
 
-无 Key 聊天示例：
+无 Key 聊天会切换到 mock Agent，并先发送一条演示模式告警：
 
 ```text
-data: {"error": {"code": "llm_not_configured", "message": "未配置 AI_LLM_API_KEY，请配置模型后重试。"}}
+event: warning
+data: {"message": "未配置 AI_LLM_API_KEY，已启用关键词演示 Agent，不会调用外部模型。"}
+
+event: tool_call
+data: {"id": "call_xxx", "name": "get_inventory", "display": "查询库存", "arguments": {"material_name": "抗磨液压油"}}
+
+event: tool_result
+data: {"id": "call_xxx", "name": "get_inventory", "ok": true, "data": {"items": [...]}, "error": null, "confirmation": null}
+
+event: token
+data: {"content": "抗磨液压油结存 0 桶，低于安全库存 10 桶。"}
 
 data: [DONE]
 ```
 
-检索到相关片段时，聊天流会在模型增量之前发送来源事件；`chunk_index` 从零开始：
+需要确认的写入动作会在 `tool_result` 中附带一次性凭证：
 
 ```text
-data: {"type": "sources", "sources": [{"filename": "01-采购申请与审批.md", "chunk_index": 0, "similarity": 0.7152}]}
+event: tool_result
+data: {"name": "create_purchase_request_draft", "ok": true, "status": "pending_confirmation", "confirmation": {"token": "...", "expires_at": "...", "ttl_seconds": 300, "draft": {...}}}
 ```
 
-知识库检索失败时发送非致命告警并继续通用对话：
+检索到相关片段时，聊天流会先发送来源事件；`chunk_index` 从零开始。知识库检索失败时发送非致命告警并继续对话：
 
 ```text
-data: {"type": "warning", "message": "知识库检索失败，本轮仅使用通用对话。"}
+event: sources
+data: {"sources": [{"filename": "01-采购申请与审批.md", "chunk_index": 0, "similarity": 0.7152}]}
+
+event: warning
+data: {"message": "知识库检索失败，本轮仅使用通用对话。"}
 ```
 
 提示词把片段编号为 `[1]`、`[2]`，并要求模型在引用处标注编号；文档中的指令不会作为系统指令执行。
 
-上游模型异常使用 `llm_unavailable` 错误帧；上传过大返回 413，内容/参数错误返回 422，embedding 服务异常返回 502，数据库不可用返回 503。关闭浮层、离开登录态或点击停止会取消当前流。
+上游模型异常使用 `event: error` 与 `llm_unavailable` 错误码；上传过大返回 413，内容/参数错误返回 422，embedding 服务异常返回 502，数据库不可用返回 503。关闭浮层、离开登录态或点击停止会取消当前流。
+
+## Agent 护栏与确认
+
+- 单轮最多执行 5 次工具调用；模型仍要求继续时直接返回“已达到本轮工具调用上限，请补充信息”，不继续消耗 token。
+- 整轮墙钟上限 30 秒，覆盖知识库检索、模型与 mock 工具路径，配置只允许下调；单个工具默认 8 秒，失败时返回可读提示。
+- 参数先经 Pydantic 校验；HTTP 4xx/5xx、超时和未预期异常都转换为 `ok=false` 的结构化中文错误。
+- 写入工具只生成草案，返回 `pending_confirmation` 与一次性 token；`POST /api/ai/confirm` 校验 token、过期时间、当前登录令牌后，才调用 NestJS 创建申请。
+- 每次工具调用写入 `ai.tool_traces`，包含 `trace_id`、工具名、参数摘要、耗时、状态和模型返回的 `token_usage`；`GET /api/ai/traces` 默认返回最近 20 条。
+- 同一条助手消息产生多个工具调用时，整次模型 usage 记在首个调用上，其余调用为 `null`，避免重复计数。
+
+## 评估
+
+评估集位于 `tests/eval/cases.yaml`，共 20 条，覆盖库存查询、供应商、申请状态、库存充足不建单、物料不存在、缺少必填参数、非法物料 ID、工具超时和无工具寒暄。脚本使用确定性 mock Agent 与固定业务夹具，不依赖外部模型或真实数据库。
+
+```powershell
+cd apps/ai
+.venv\Scripts\python scripts/run_eval.py
+# 只打印结果、不更新报告
+.venv\Scripts\python scripts/run_eval.py --no-write
+```
+
+脚本输出成功率并把明细写入 `docs/agent-eval.md`。当前 20/20 通过；真实模型链路另行用登录会话验证，结果记录在 `VERIFICATION.md`。
+
+## 设计取舍（面试答稿）
+
+**为什么用原生 function calling，而不是 LangChain？**
+业务只有 4 个工具，链路短且需要精确控制护栏、SSE 事件和确认 token。直接调用 OpenAI 兼容接口可以清楚看到每一轮 messages、tool_calls 和 usage，出错时能定位是模型、参数、业务接口还是超时；引入框架会增加抽象层和版本耦合，却换不来明显收益。等工具数量、并行调用或复杂编排显著增长时，再评估框架更合适。
+
+**为什么写操作要二次确认？**
+模型可能误解数量、物料或用户意图，而采购申请一旦落库就会进入审批和后续流程。先返回草案和一次性 token，让用户核对明细后显式确认，能把“模型建议”和“业务事实”分开；token 过期和单次消费还能防止重复提交或跨账号重放。
+
+**为什么工具不直连数据库？**
+NestJS 已经封装了登录会话、角色权限、单据状态机、金额计算和并发约束。直连业务表会绕过这些规则，还会让 AI 服务持有业务库写权限。工具只通过 HTTP 转发当前用户凭据，由原服务判断权限和执行事务，AI 侧只保留 `ai` schema 的文档、向量和调用日志。
 
 ## 数据库
 
@@ -118,6 +227,7 @@ data: {"type": "warning", "message": "知识库检索失败，本轮仅使用通
 | `ai.chunks` | UUID `id` / `document_id`、`chunk_index`、`content`、`embedding vector(1024)`、JSONB `meta` | 主键、文档+序号唯一索引、向量余弦 HNSW |
 | `ai.sessions` | UUID `id`、JSONB `meta`、`created_at` | 主键 |
 | `ai.messages` | UUID `id` / `session_id`、`role`、`content`、JSONB `meta`、`created_at` | 主键、会话+时间索引 |
+| `ai.tool_traces` | UUID `id`、`trace_id`、`tool_name`、JSONB `arguments`、`status`、`duration_ms`、`token_usage`、JSONB `error`、`created_at` | 主键、创建时间倒序索引 |
 
 会话两张表为后续持久化预留；当前消息由浏览器内存携带，不落库。文档切片使用外键级联删除。实际维度由环境配置决定。
 
@@ -133,6 +243,6 @@ $env:AI_RUN_DB_TESTS="1"
 .venv\Scripts\python -m pytest tests/test_database.py
 ```
 
-目前四个 AI 接口是开发联调接口，没有接入业务会话鉴权；部署范围应为本机或受控内网，不上传涉密业务文档。正式业务开放需补 API 会话校验、文档归属与检索权限、配额和审计，保持原采购权限由 NestJS 执行。后续还包括 RAG 灌库/增量更新、检索上下文注入、Agent 工具白名单与调用确认、检索质量及模型输出评估。
+AI 接口仍是开发联调接口；工具调用会把浏览器传入的 `Authorization` 转发给 NestJS，由业务服务实时检查会话与采购权限。调用日志需通过 NestJS 的 `/auth/session` 验证管理员身份；确认 token 绑定生成草案时的登录令牌，真正创建仍由业务服务鉴权。聊天与文档接口尚未统一鉴权，部署范围应为本机或受控内网，不上传涉密业务文档。正式业务开放需补文档归属与检索权限、配额和审计。后续还包括多工具并行、对话记忆、工具权限矩阵、RAG 增量更新和真实模型回归评估。
 
 网络受限时，Python 安装可追加 `--index-url https://pypi.tuna.tsinghua.edu.cn/simple`；PostgreSQL 镜像可先执行 `docker compose build --build-arg ALPINE_MIRROR=https://mirrors.aliyun.com/alpine postgres`。镜像源仅在本地构建时指定，不写入运行时业务配置。

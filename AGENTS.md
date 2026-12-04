@@ -218,3 +218,8 @@ packages/shared     前后端共享的 DTO 类型（仅类型，不含运行时�
 - 任务拆分：先在服务端按相似度筛选并编号检索片段，再通过 SSE 来源事件交给前端，最后验证关闭检索、真实回答和浏览器引用展示。
 - AI 生成：`rag.py` 片段筛选与 system 提示词、`ChatRequest.use_knowledge_base`、来源/告警帧、前端 `AiSource` 与引用列表，以及 `AI_KB_TOP_K` / `AI_KB_MIN_SIMILARITY` 配置和文档。
 - 审查修改：修正旧 embedding 测试受本机 `.env` 影响的问题；ruff、12 项单元测试、3 项真实数据库测试和前端生产构建通过。真实模型回答“驳回后重提”返回 3 条来源并标注 `[1][2][3]`，首页浮层实测显示文件名、片段号和 72%/64%/64% 相似度。知识库管理界面、文档权限和手机端浮层尚未验证。
+
+### Agent 工具调用层
+- 任务拆分：先收拢未提交的 RAG/知识库改动并单独提交，再补 NestJS 只读接口、工具 schema 与运行时、手写 ReAct 循环、确认接口、trace 表、前端工具过程/确认卡片和 20 条评估集，最后跑真实链路。
+- AI 生成：`apps/ai/app/tools/` 四个 Pydantic 工具定义、注册表、执行器；`agent.py` 流式 ReAct 与无 Key mock；`/confirm`、`/traces`、`ai.tool_traces`；`inventory/summary` 与 `purchase-requests/by-no/:no`；前端 `AiToolStage`、确认卡片与重试；评估脚本和文档。
+- 审查修改：真实模型验证两次工具调用和确认创建，第二次确认返回 `confirmation_expired`；修正物料名提取把“库存”并入名称、状态枚举缺少“已入库”等多处问题；ruff、18 项单元测试、20 条评估、前后端构建通过。多工具并行、对话记忆、权限矩阵和共享确认存储仍未实现。
