@@ -86,7 +86,33 @@ def initialize() -> None:
             CREATE INDEX IF NOT EXISTS tool_traces_created_idx
             ON ai.tool_traces (created_at DESC)
         """)
-    print(f"AI schema 初始化成功：5 张表，embedding=vector({dim})")
+        # 确认凭证只存令牌摘要，多实例通过同一张表原子消费，避免进程内状态漂移。
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ai.confirmations (
+                token_hash text PRIMARY KEY,
+                tool_name text NOT NULL,
+                trace_id uuid NOT NULL,
+                authorization_hash text NOT NULL,
+                payload jsonb NOT NULL,
+                preview jsonb NOT NULL DEFAULT '{}',
+                expires_at timestamptz NOT NULL,
+                thread_id text NOT NULL DEFAULT '',
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+        """)
+        # 旧库升级时补充 LangGraph 恢复所需的 thread_id，不改变已有凭证语义。
+        connection.execute("""
+            ALTER TABLE ai.confirmations
+            ADD COLUMN IF NOT EXISTS thread_id text NOT NULL DEFAULT ''
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS confirmations_expires_idx
+            ON ai.confirmations (expires_at)
+        """)
+    print(
+        f"AI schema 初始化成功：6 张业务表，embedding=vector({dim})；"
+        "LangGraph 检查点表在服务启动时创建"
+    )
 
 
 if __name__ == "__main__":

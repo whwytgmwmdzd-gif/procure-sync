@@ -2,18 +2,26 @@
 
 import asyncio
 import json
+import logging
+import re
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
+from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
+from langgraph.checkpoint.memory import MemorySaver
 from psycopg import Error as DatabaseError
 from psycopg_pool import PoolTimeout
 
+from app.agent.graph import build_agent_graph, graph_config, resume_graph
+from app.agent.runtime import build_graph_runtime
 from app.schemas.api import (
+    CancelRequest,
     ChatRequest,
     ConfirmRequest,
     DocumentResponse,
@@ -28,9 +36,26 @@ from app.services.embedding import create_embedding
 from app.services.rag import retrieve_sources
 from app.services.traces import recent_traces, record_trace
 from app.tools.handlers import failure
+from app.tools.permissions import PURCHASE_REQUEST_CREATE, permissions_for_user
+
+logger = logging.getLogger(__name__)
 
 # 所有 AI 接口统一位于独立前缀，便于网关单独路由。
 router = APIRouter(prefix="/api/ai")
+
+# 前端会话标识只允许 URL 安全字符，避免把任意字符串写进检查点命名空间。
+THREAD_CLIENT_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+
+
+def _scoped_thread_id(user: dict[str, Any] | None, client_thread_id: str | None) -> tuple[str, str]:
+    """返回对前端展示的会话标识和按用户隔离的检查点 thread_id。"""
+    client = client_thread_id if client_thread_id else uuid4().hex
+    if not THREAD_CLIENT_PATTERN.fullmatch(client):
+        client = uuid4().hex
+    user_id = str((user or {}).get("id") or "")
+    # 匿名会话每次请求独立命名，避免不同访客复用同一个检查点命名空间。
+    owner = f"user:{user_id}" if user_id else f"anon:{uuid4().hex}"
+    return client, f"{owner}:{client}"
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -38,6 +63,7 @@ async def health(request: Request) -> dict:
     """依赖不可用时仍返回 200，让调用方区分存活和就绪状态。"""
     settings = request.app.state.settings
     db_ok = False
+    checkpoint_ok = False
     try:
         async with request.app.state.pool.connection() as connection:
             await connection.execute("SELECT 1 FROM ai.documents LIMIT 0")
@@ -45,17 +71,22 @@ async def health(request: Request) -> dict:
             await connection.execute("SELECT 1 FROM ai.sessions LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.messages LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.tool_traces LIMIT 0")
+            await connection.execute("SELECT 1 FROM ai.confirmations LIMIT 0")
             cursor = await connection.execute("""
                 SELECT format_type(atttypid, atttypmod) AS type FROM pg_attribute
                 WHERE attrelid = 'ai.chunks'::regclass AND attname = 'embedding'
             """)
             row = await cursor.fetchone()
             db_ok = row is not None and row["type"] == f"vector({settings.embedding_dim})"
+            await connection.execute("SELECT 1 FROM ai.checkpoints LIMIT 0")
+            await connection.execute("SELECT 1 FROM ai.checkpoint_migrations LIMIT 0")
+            checkpoint_ok = True
     except (DatabaseError, PoolTimeout):
         pass
     return {
-        "status": "ok" if db_ok else "degraded",
+        "status": "ok" if db_ok and checkpoint_ok else "degraded",
         "db_ok": db_ok,
+        "checkpoint_ok": checkpoint_ok,
         "llm_configured": settings.llm_configured,
         "version": settings.version,
     }
@@ -84,6 +115,34 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
             f"本轮处理已达到 {settings.agent_timeout_seconds:g} 秒上限，"
             "请补充信息后重试。"
         )
+        # 会话校验有独立的短超时，失败时降级为通用问答而不是拖垮整轮对话。
+        user: dict | None = None
+        if authorization:
+            try:
+                async with asyncio.timeout(
+                    min(3.0, max(0.001, deadline - time.monotonic()))
+                ):
+                    user = await BusinessAPI(
+                        request.app.state.http, settings.api_base_url
+                    ).session(authorization)
+            except TimeoutError:
+                yield sse_event(
+                    "warning", {"message": "登录状态校验超时，本轮未开放业务工具。"}
+                )
+            except BusinessError as error:
+                message = (
+                    "登录状态已失效，本轮仅提供通用问答。"
+                    if error.code == "unauthorized"
+                    else "登录状态校验失败，本轮未开放业务工具。"
+                )
+                yield sse_event("warning", {"message": message})
+            except httpx.HTTPError:
+                yield sse_event(
+                    "warning", {"message": "业务服务不可用，本轮未开放业务工具。"}
+                )
+        client_thread_id, thread_id = _scoped_thread_id(user, body.thread_id)
+        # 前端保存该值并在后续轮次回传，确认恢复才能找到同一个检查点线程。
+        yield sse_event("thread", {"thread_id": client_thread_id})
         query = next(
             (message.content for message in reversed(body.messages) if message.role == "user"),
             "",
@@ -121,6 +180,9 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                     hits,
                     authorization,
                     deadline=deadline,
+                    user=user,
+                    thread_id=thread_id,
+                    checkpointer=request.app.state.checkpointer,
                 ):
                     if await request.is_disconnected():
                         return
@@ -140,23 +202,14 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
     )
 
 
-@router.post("/confirm")
-async def confirm(body: ConfirmRequest, request: Request) -> dict:
-    """用户确认后才真正调用业务接口创建采购申请。"""
-    settings = request.app.state.settings
-    if not body.confirmed:
-        return failure("confirmation_required", "请先在确认卡片上确认创建。")
-    authorization = request.headers.get("authorization", "")
-    token_status, pending = await request.app.state.confirmations.consume(
-        body.token, authorization
-    )
-    if token_status == "forbidden":
-        return failure("confirmation_forbidden", "确认凭证与当前登录账号不匹配，请重新生成草案。")
-    if token_status == "expired" or pending is None:
-        return failure("confirmation_expired", "确认凭证不存在、已使用或已过期，请重新生成草案。")
-
+async def _legacy_confirm(
+    request: Request,
+    pending: Any,
+    authorization: str,
+    business: BusinessAPI,
+) -> dict:
+    """未带检查点的旧凭证仍按原逻辑直接创建，保持接口向后兼容。"""
     started = time.perf_counter()
-    business = BusinessAPI(request.app.state.http, settings.api_base_url)
     try:
         created = await business.post("/purchase-requests", authorization, pending.payload)
     except BusinessError as error:
@@ -191,6 +244,123 @@ async def confirm(body: ConfirmRequest, request: Request) -> dict:
         duration_ms=int((time.perf_counter() - started) * 1000),
     )
     return {"ok": True, "data": {"request": created}, "error": None}
+
+
+async def _resume_pending(
+    request: Request,
+    pending: Any,
+    authorization: str,
+    user: dict | None,
+    business: BusinessAPI,
+    decision: str,
+) -> dict | None:
+    """恢复暂停的图，让 apply_confirmation 节点执行或取消写入。"""
+    settings = request.app.state.settings
+    runtime = build_graph_runtime(
+        settings,
+        request.app.state.http,
+        request.app.state.pool,
+        request.app.state.confirmations,
+        authorization,
+        user,
+        business=business,
+        deadline=time.monotonic() + settings.agent_timeout_seconds,
+        thread_id=pending.thread_id,
+        pending_write=pending,
+    )
+    graph = build_agent_graph(
+        request.app.state.checkpointer or MemorySaver(),
+        settings,
+    )
+    return await resume_graph(
+        graph,
+        graph_config(pending.thread_id, runtime),
+        {"decision": decision},
+        settings.agent_timeout_seconds,
+    )
+
+
+@router.post("/confirm")
+async def confirm(body: ConfirmRequest, request: Request) -> dict:
+    """用户确认后恢复 LangGraph，由确认节点真正调用业务接口创建申请。"""
+    settings = request.app.state.settings
+    if not body.confirmed:
+        return failure("confirmation_required", "请先在确认卡片上确认创建。")
+    authorization = request.headers.get("authorization", "")
+    token_status, pending = await request.app.state.confirmations.consume(
+        body.token, authorization
+    )
+    if token_status == "forbidden":
+        return failure("confirmation_forbidden", "确认凭证与当前登录账号不匹配，请重新生成草案。")
+    if token_status == "expired" or pending is None:
+        return failure("confirmation_expired", "确认凭证不存在、已使用或已过期，请重新生成草案。")
+
+    business = BusinessAPI(request.app.state.http, settings.api_base_url)
+    # 确认前重新读取角色，防止草案签发后权限被撤销仍能写入。
+    try:
+        user = await business.session(authorization)
+    except BusinessError as error:
+        message = (
+            "登录状态已失效，无法确认创建。"
+            if error.code == "unauthorized"
+            else "登录状态校验失败，请稍后重试。"
+        )
+        return failure("confirmation_forbidden", message)
+    if PURCHASE_REQUEST_CREATE not in permissions_for_user(user):
+        return failure("forbidden_tool", "当前账号无权创建采购申请。")
+
+    # 旧版本签发的凭证没有 thread_id，继续走原来的直接创建路径。
+    if not pending.thread_id:
+        return await _legacy_confirm(request, pending, authorization, business)
+    try:
+        values = await _resume_pending(
+            request, pending, authorization, user, business, "approved"
+        )
+    except TimeoutError:
+        return failure("timeout", "确认创建超时，请重新生成草案后再试。")
+    except Exception:
+        logger.exception("LangGraph 确认恢复失败：trace_id=%s", pending.trace_id)
+        return failure("internal_error", "确认创建失败，请稍后重试。")
+    # 检查点不存在时仍按旧凭证创建，兼容升级前正在等待确认的会话。
+    if values is None:
+        return await _legacy_confirm(request, pending, authorization, business)
+    status = values.get("confirmation_status")
+    if status == "confirmed" and values.get("confirmation_result"):
+        return {
+            "ok": True,
+            "data": {"request": values["confirmation_result"]},
+            "error": None,
+        }
+    if status in {"failed", "expired"}:
+        error = values.get("confirmation_error") or {}
+        return failure(
+            str(error.get("code") or "confirmation_expired"),
+            str(error.get("message") or "确认创建失败，请重新生成草案。"),
+        )
+    return failure("confirmation_expired", "确认凭证不存在、已使用或已过期，请重新生成草案。")
+
+
+@router.post("/cancel")
+async def cancel(body: CancelRequest, request: Request) -> dict:
+    """取消待确认写入：消费 token 并恢复暂停的图，不触碰业务表。"""
+    authorization = request.headers.get("authorization", "")
+    token_status, pending = await request.app.state.confirmations.consume(
+        body.token, authorization
+    )
+    if token_status == "forbidden":
+        return failure("confirmation_forbidden", "确认凭证与当前登录账号不匹配。")
+    if token_status == "expired" or pending is None:
+        return failure("confirmation_expired", "确认凭证不存在、已使用或已过期。")
+    if pending.thread_id:
+        business = BusinessAPI(
+            request.app.state.http, request.app.state.settings.api_base_url
+        )
+        try:
+            await _resume_pending(request, pending, authorization, None, business, "cancelled")
+        except Exception:
+            # 取消不写业务表，图恢复失败也不能让用户继续持有已消费的 token。
+            logger.warning("取消确认时恢复图失败：trace_id=%s", pending.trace_id, exc_info=True)
+    return {"ok": True, "data": {"cancelled": True}, "error": None}
 
 
 @router.get("/traces")

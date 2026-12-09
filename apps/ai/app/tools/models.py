@@ -33,6 +33,17 @@ class RequestStatusQuery(BaseModel):
     )
 
 
+class PendingApprovalQuery(BaseModel):
+    """查询待审批队列时限制返回条数，避免一次塞满上下文。"""
+
+    limit: int = Field(
+        default=10,
+        ge=1,
+        le=20,
+        description="最多返回的待审批申请数量",
+    )
+
+
 class DraftItem(BaseModel):
     """采购申请草稿中的一条物料明细。"""
 

@@ -100,6 +100,10 @@ class BusinessAPI:
         """调用方必须转发当前用户凭据，禁止使用管理员固定令牌代替。"""
         return await self.request("GET", path, authorization, params=params)
 
+    async def session(self, authorization: str) -> dict[str, Any]:
+        """读取当前登录账号，供 AI 侧解析角色权限与审计身份。"""
+        return await self.get("/auth/session", authorization)
+
     async def post(self, path: str, authorization: str, payload: dict) -> Any:
         """写入接口同样复用当前用户凭据，权限由 NestJS 判断。"""
         return await self.request("POST", path, authorization, json=payload)

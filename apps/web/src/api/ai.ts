@@ -130,6 +130,8 @@ export interface AiToolResultEvent extends AiToolCallEvent {
 export interface AiStreamHandlers {
   /** 收到文字增量。 */
   onContent: (text: string) => void
+  /** 收到服务端会话标识，后续轮次回传以复用检查点线程。 */
+  onThread?: (threadId: string) => void
   /** 收到知识库引用。 */
   onSources: (sources: AiSource[]) => void
   /** 收到非致命告警。 */
@@ -151,12 +153,14 @@ function aiBaseUrl(): string {
  * @param signal 用于停止生成的中止信号
  * @param handlers 文字、来源、告警与工具事件回调
  * @param accessToken 当前登录令牌，工具调用需要转发给 NestJS 校验权限
+ * @param threadId 当前会话标识，首次由服务端返回，后续请求复用
  */
 export async function streamAiChat(
   messages: AiMessage[],
   signal: AbortSignal,
   handlers: AiStreamHandlers,
-  accessToken?: string
+  accessToken?: string,
+  threadId?: string
 ): Promise<void> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
@@ -166,7 +170,8 @@ export async function streamAiChat(
     // 引用与工具结果只用于展示，不回传给模型，避免历史上下文膨胀。
     body: JSON.stringify({
       messages: messages.map(({ role, content }) => ({ role, content })),
-      use_knowledge_base: true
+      use_knowledge_base: true,
+      ...(threadId ? { thread_id: threadId } : {})
     }),
     signal
   })
@@ -204,6 +209,10 @@ export async function streamAiChat(
 function handleFrame(eventName: string, payload: Record<string, unknown>, handlers: AiStreamHandlers): void {
   if (eventName === 'token' && typeof payload.content === 'string') {
     handlers.onContent(payload.content)
+    return
+  }
+  if (eventName === 'thread' && typeof payload.thread_id === 'string') {
+    handlers.onThread?.(payload.thread_id)
     return
   }
   if (eventName === 'sources' && Array.isArray(payload.sources)) {
@@ -261,4 +270,22 @@ export async function confirmAiDraft(token: string, accessToken?: string): Promi
     throw new Error(payload.error?.message || '确认创建失败，请重新生成草案')
   }
   return payload.data.request
+}
+
+/**
+ * 取消待确认草案，服务端会消费 token 并结束对应的 LangGraph 中断。
+ * @param token 草案返回的一次性确认凭证
+ * @param accessToken 当前登录令牌，必须与生成草案时一致
+ */
+export async function cancelAiDraft(token: string, accessToken?: string): Promise<void> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`
+  const response = await fetch(`${aiBaseUrl()}/api/ai/cancel`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ token })
+  })
+  if (!response.ok) throw new Error(`取消确认失败（${response.status}）`)
+  const payload = await response.json() as { ok: boolean; error?: { message?: string } }
+  if (!payload.ok) throw new Error(payload.error?.message || '取消确认失败')
 }

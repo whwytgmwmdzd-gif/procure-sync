@@ -20,6 +20,12 @@ class ChatRequest(BaseModel):
     use_knowledge_base: bool = Field(
         default=True, description="是否检索采购知识库并注入引用片段"
     )
+    thread_id: str | None = Field(
+        default=None,
+        max_length=64,
+        pattern=r"^[A-Za-z0-9._:-]+$",
+        description="前端会话标识；不传时由服务端生成并在 thread 事件返回",
+    )
 
 
 class ConfirmRequest(BaseModel):
@@ -36,12 +42,23 @@ class ConfirmRequest(BaseModel):
     )
 
 
+class CancelRequest(BaseModel):
+    """取消待确认写入时的一次性凭证。"""
+
+    token: str = Field(
+        min_length=1,
+        max_length=200,
+        description="create_purchase_request_draft 返回的待确认 token",
+    )
+
+
 class HealthResponse(BaseModel):
     """服务存活与外部依赖状态分别报告。"""
 
     status: Literal["ok", "degraded"] = Field(description="数据库不可用时为 degraded")
     llm_configured: bool = Field(description="是否填写模型连接与密钥")
     db_ok: bool = Field(description="能否读取全部 AI 表且向量维度与配置一致")
+    checkpoint_ok: bool = Field(description="LangGraph Postgres 检查点表是否可用")
     version: str = Field(description="服务版本")
 
 

@@ -6,7 +6,20 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from app.tools.models import DraftRequest, InventoryQuery, RequestStatusQuery, SupplierQuery
+from app.tools.models import (
+    DraftRequest,
+    InventoryQuery,
+    PendingApprovalQuery,
+    RequestStatusQuery,
+    SupplierQuery,
+)
+from app.tools.permissions import (
+    APPROVAL_READ,
+    INVENTORY_READ,
+    PURCHASE_REQUEST_CREATE,
+    PURCHASE_REQUEST_READ,
+    SUPPLIER_READ,
+)
 
 # 处理器接收已校验的参数和业务上下文，统一返回 ok/data/error 结构。
 ToolHandler = Callable[[BaseModel, Any], Awaitable[dict[str, Any]]]
@@ -22,9 +35,15 @@ class ToolSpec:
     handler: ToolHandler
     read_only: bool
     confirm_required: bool
+    # 调用该工具必须具备的权限点，默认空集表示无需额外授权。
+    required_permissions: frozenset[str] = frozenset()
     timeout: float = 8.0
     # 前端展示用中文短标签，避免把内部函数名直接暴露给用户。
     display: str = ""
+
+    def allowed(self, permissions: frozenset[str]) -> bool:
+        """权限集合覆盖工具要求时才向模型公开该工具。"""
+        return self.required_permissions <= permissions
 
 
 def _inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
@@ -72,6 +91,7 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             handler=handlers["get_inventory"],
             read_only=True,
             confirm_required=False,
+            required_permissions=frozenset({INVENTORY_READ}),
             timeout=timeout,
             display="查询库存",
         ),
@@ -85,6 +105,7 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             handler=handlers["list_suppliers"],
             read_only=True,
             confirm_required=False,
+            required_permissions=frozenset({SUPPLIER_READ}),
             timeout=timeout,
             display="查询供应商",
         ),
@@ -98,8 +119,23 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             handler=handlers["get_purchase_request_status"],
             read_only=True,
             confirm_required=False,
+            required_permissions=frozenset({PURCHASE_REQUEST_READ}),
             timeout=timeout,
             display="查询申请状态",
+        ),
+        ToolSpec(
+            name="list_pending_approvals",
+            description=(
+                "查询当前审批人待处理的采购申请，返回单号、标题、申请人、金额和提交时间。"
+                "只有管理员和审批员可以使用；普通申请人没有审批队列权限。"
+            ),
+            params_model=PendingApprovalQuery,
+            handler=handlers["list_pending_approvals"],
+            read_only=True,
+            confirm_required=False,
+            required_permissions=frozenset({APPROVAL_READ}),
+            timeout=timeout,
+            display="查询待审批",
         ),
         ToolSpec(
             name="create_purchase_request_draft",
@@ -112,6 +148,7 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             handler=handlers["create_purchase_request_draft"],
             read_only=False,
             confirm_required=True,
+            required_permissions=frozenset({PURCHASE_REQUEST_CREATE}),
             timeout=timeout,
             display="生成采购申请草案",
         ),

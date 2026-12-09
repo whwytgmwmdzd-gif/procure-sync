@@ -203,7 +203,7 @@ pnpm --filter api db:studio         # 打开 Prisma Studio
 
 ## AI 服务与助手入口
 
-新增 `apps/ai`（Python 3.11+ / FastAPI / Pydantic v2），提供 `/api/ai/health`、流式 `/chat`、文档上传 `/documents` 和向量检索 `/search`。采购协同中心与后台右下角均可打开 AI 助手，支持多轮、增量输出和停止生成；现有采购流程与权限规则不变。
+新增 `apps/ai`（Python 3.11+ / FastAPI / Pydantic v2 / LangGraph），提供 `/api/ai/health`、流式 `/chat`、文档上传 `/documents` 和向量检索 `/search`。采购协同中心与后台右下角均可打开 AI 助手，支持多轮、增量输出、工具调用、写操作确认和停止生成；现有采购流程与权限规则不变。
 
 本地先在根目录创建 `.env`，执行 `docker compose up -d postgres` 准备支持 pgvector 的 PostgreSQL 16。随后执行：
 
@@ -215,13 +215,13 @@ python -m venv .venv
 .venv\Scripts\python -m app
 ```
 
-Linux/macOS 将 `.venv\Scripts\python` 换成 `.venv/bin/python`。根目录 `pnpm dev` 仍只启动 Web/API，AI 独立运行。数据库初始化可重复执行，只新增 `ai.documents`、`ai.chunks`、`ai.sessions`、`ai.messages`，不参与 Prisma 的 public 业务表迁移。
+Linux/macOS 将 `.venv\Scripts\python` 换成 `.venv/bin/python`。根目录 `pnpm dev` 仍只启动 Web/API，AI 独立运行。数据库初始化可重复执行，只新增 `ai` schema 下的文档、确认和调用日志表；LangGraph 检查点表在 AI 服务启动时幂等创建。所有 AI 表都不参与 Prisma 的 public 业务表迁移。
 
 在 `.env` 配置 `AI_LLM_BASE_URL`、`AI_LLM_API_KEY`、`AI_LLM_MODEL` 后可真实对话；无 Key 仍能启动，聊天返回明确错误帧。`AI_EMBEDDING_BASE_URL`、`AI_EMBEDDING_API_KEY`、`AI_EMBEDDING_MODEL` 全空时采用仅供联调的本地哈希向量，填写真实接口时需三项齐全。`AI_EMBEDDING_DIM` 默认 1024，`AI_KB_TOP_K` / `AI_KB_MIN_SIMILARITY` 默认 3 / 0.45；`AI_DATABASE_URL` 优先，否则复用 `DATABASE_URL`。`AI_CHUNK_SIZE` / `AI_CHUNK_OVERLAP` 默认 800 / 120 字符。聊天默认检索知识库并返回引用来源，可用 `use_knowledge_base=false` 关闭。完整配置、接口 curl、表结构及限制见 [apps/ai/README.md](apps/ai/README.md)。
 
-本地前端默认请求 `http://localhost:8000`，可在 `apps/web/.env` 设置 `VITE_AI_BASE_URL`；跨域部署相应配置 `AI_CORS_ORIGINS`。Compose 执行 `docker compose up --build -d` 会启动 AI 并初始化表，默认端口 8000，Web 构建默认通过 Nginx `/api/ai/` 同源转发 SSE。更改 `VITE_AI_BASE_URL` 后需重建 Web 镜像；已有数据库更新为 pgvector 镜像前应备份并保留数据卷。
+本地前端直接请求 `http://localhost:8000`，可在 `apps/web/.env` 设置 `VITE_AI_BASE_URL`；Vue 不经过 NestJS 转发 AI，工具再由 FastAPI 带当前 `Authorization` 回调 NestJS。跨域部署相应配置 `AI_CORS_ORIGINS`。Compose 执行 `docker compose up --build -d` 会启动 AI 并初始化表，默认端口 8000，Web 构建默认通过 Nginx `/api/ai/` 同源转发 SSE。更改 `VITE_AI_BASE_URL` 后需重建 Web 镜像；已有数据库更新为 pgvector 镜像前应备份并保留数据卷。
 
-AI 当前为内网开发骨架，尚未接入业务会话与文档权限；聊天默认注入知识库检索片段，但不会直接查询采购业务表。后续需要文档归属与检索权限、增量更新策略、Agent 工具与评估，业务工具只能通过 NestJS HTTP 接口获取数据。
+AI 当前为内网开发骨架，尚未接入文档权限与完整的生产审计。LangGraph 负责编排、状态和人工确认恢复，检查点只写 `ai` schema；采购数据仍只能通过 NestJS HTTP 接口读取。图结构、状态字段、检查点表、`interrupt/resume` 和未完成项见 [docs/langgraph-agent.md](docs/langgraph-agent.md)。
 
 ### 双账号验收
 

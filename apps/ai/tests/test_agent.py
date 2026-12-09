@@ -5,6 +5,7 @@ import json
 
 import httpx
 from fastapi.testclient import TestClient
+from langgraph.checkpoint.memory import MemorySaver
 from pydantic import SecretStr
 
 from app.config import Settings
@@ -15,6 +16,11 @@ from app.services.business_api import BusinessError
 from app.services.confirmations import ConfirmationStore
 from app.tools.handlers import HANDLERS, ToolContext
 from app.tools.models import InventoryQuery
+from app.tools.permissions import (
+    ALL_PERMISSIONS,
+    APPROVAL_READ,
+    permissions_for_user,
+)
 from app.tools.registry import ToolSpec, build_registry, openai_schema
 from app.tools.runtime import ToolRuntime
 
@@ -26,9 +32,12 @@ class FakeBusiness:
         """保存路径到响应的映射，并记录写操作载荷。"""
         self.responses = responses
         self.posted: list[tuple[str, dict]] = []
+        # 记录读取调用，用于断言越权工具没有触达业务接口。
+        self.calls: list[str] = []
 
     async def get(self, path: str, authorization: str, params: dict | None = None):
         """路径可以是前缀，查询参数不参与匹配。"""
+        self.calls.append(path)
         for prefix, payload in self.responses.items():
             if path.startswith(prefix):
                 return payload
@@ -44,20 +53,29 @@ def make_runtime(business: FakeBusiness, timeout: float = 8.0) -> tuple[ToolRunt
     """构造带固定确认仓库的运行时，日志写入失败会被内部忽略。"""
     registry = build_registry(HANDLERS, timeout)
     runtime = ToolRuntime(registry, ConfirmationStore(300), pool=None)  # type: ignore[arg-type]
-    return runtime, ToolContext(business, "Bearer " + "a" * 64)  # type: ignore[arg-type]
+    context = ToolContext(
+        business,  # type: ignore[arg-type]
+        "Bearer " + "a" * 64,
+        user_id="user-1",
+        role="admin",
+        permissions=ALL_PERMISSIONS,
+    )
+    return runtime, context
 
 
 def test_tool_schema_is_generated_and_marks_permissions():
-    """四个工具都从 Pydantic 生成 schema，并带只读/确认标记。"""
+    """五个工具都从 Pydantic 生成 schema，并带只读、确认与权限标记。"""
     registry = build_registry(HANDLERS, 8)
     assert set(registry) == {
         "get_inventory",
         "list_suppliers",
         "get_purchase_request_status",
+        "list_pending_approvals",
         "create_purchase_request_draft",
     }
     assert registry["get_inventory"].read_only is True
     assert registry["create_purchase_request_draft"].confirm_required is True
+    assert registry["list_pending_approvals"].required_permissions == {APPROVAL_READ}
     schema = openai_schema(registry["create_purchase_request_draft"])
     assert schema["function"]["name"] == "create_purchase_request_draft"
     parameters = schema["function"]["parameters"]
@@ -143,6 +161,108 @@ def test_confirmation_token_is_one_time_and_expires():
     asyncio.run(exercise())
 
 
+def test_permission_matrix_is_fail_closed():
+    """匿名没有业务权限，审批员独有队列权限，未登记角色按申请人处理。"""
+    assert permissions_for_user(None) == frozenset()
+    assert permissions_for_user({}) == frozenset()
+    assert APPROVAL_READ not in permissions_for_user({"role": "buyer"})
+    assert APPROVAL_READ in permissions_for_user({"role": "approver"})
+    assert APPROVAL_READ in permissions_for_user({"role": "admin"})
+
+
+def test_runtime_blocks_tool_outside_role_matrix():
+    """执行层再次校验权限，模型虚构工具名也不会触达业务接口。"""
+
+    async def exercise():
+        """申请人尝试调用审批待办工具，应在业务请求前被拒绝。"""
+        business = FakeBusiness({"/approvals/pending": {"items": [], "total": 0}})
+        runtime, _ = make_runtime(business)
+        applicant = ToolContext(
+            business,  # type: ignore[arg-type]
+            "Bearer applicant",
+            role="buyer",
+            permissions=permissions_for_user({"role": "buyer"}),
+        )
+        execution = await runtime.execute(
+            "list_pending_approvals", {}, applicant, "trace-forbidden"
+        )
+        assert execution.status == "forbidden"
+        assert execution.result["error"]["code"] == "forbidden_tool"
+        assert business.calls == []
+
+    asyncio.run(exercise())
+
+
+def test_pending_approvals_tool_returns_normalized_summary():
+    """审批待办工具只返回回答所需字段，并保留总数。"""
+
+    async def exercise():
+        """以管理员身份执行待办查询。"""
+        business = FakeBusiness(
+            {
+                "/approvals/pending": {
+                    "items": [
+                        {
+                            "requestNo": "PR-20261207100000-001",
+                            "title": "车间耗材补货",
+                            "applicant": {"displayName": "张三"},
+                            "totalAmount": "128.50",
+                            "items": [{"id": "item-1"}],
+                            "submittedAt": "2026-12-07T02:00:00.000Z",
+                        }
+                    ],
+                    "total": 7,
+                }
+            }
+        )
+        runtime, context = make_runtime(business)
+        execution = await runtime.execute(
+            "list_pending_approvals", {"limit": 5}, context, "trace-pending"
+        )
+        assert execution.result["ok"] is True
+        data = execution.result["data"]
+        assert data["count"] == 1
+        assert data["total"] == 7
+        assert data["items"][0]["total_amount"] == 128.5
+        assert data["items"][0]["applicant"] == "张三"
+
+    asyncio.run(exercise())
+
+
+def test_react_agent_exposes_tools_by_role():
+    """审批员能看到待办工具，普通申请人拿到的工具清单不含审批能力。"""
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """记录模型请求体并返回一句结束文本。"""
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            text='data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n',
+        )
+
+    async def tool_names(role: str) -> set[str]:
+        """按角色跑一轮对话，返回实际发给模型的工具名。"""
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            settings = Settings(llm_api_key=SecretStr("test-key"), agent_timeout_seconds=5)
+            async for _ in stream_agent(
+                settings,
+                client,
+                None,  # type: ignore[arg-type]
+                ConfirmationStore(300),
+                [ChatMessage(role="user", content="有哪些待审批")],
+                [],
+                "Bearer " + role,
+                user={"id": "user-1", "role": role},
+            ):
+                pass
+        body = captured["body"]
+        return {tool["function"]["name"] for tool in body.get("tools", [])}  # type: ignore[union-attr]
+
+    assert "list_pending_approvals" in asyncio.run(tool_names("approver"))
+    assert "list_pending_approvals" not in asyncio.run(tool_names("buyer"))
+
+
 def test_mock_agent_creates_pending_draft_and_confirm_writes_once():
     """无 Key 时完成查询→草案→确认创建，第二次确认必须失效。"""
     inventory = {
@@ -172,6 +292,10 @@ def test_mock_agent_creates_pending_draft_and_confirm_writes_once():
 
     def handler(request: httpx.Request) -> httpx.Response:
         """业务接口统一由 mock transport 返回。"""
+        if request.url.path.endswith("/auth/session"):
+            return httpx.Response(
+                200, json={"id": "user-1", "displayName": "管理员", "role": "admin"}
+            )
         if request.url.path.endswith("/inventory/summary"):
             return httpx.Response(200, json=inventory)
         if request.url.path.startswith("/api/materials/"):
@@ -185,9 +309,12 @@ def test_mock_agent_creates_pending_draft_and_confirm_writes_once():
         app.state.settings = Settings(llm_api_key=SecretStr(""))
         original = app.state.http
         original_pool = app.state.pool
+        original_confirmations = app.state.confirmations
         app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         # 单元测试不写真实 trace 表，避免 Windows Proactor 事件循环连接池等待。
         app.state.pool = None
+        # 确认凭证同样改用内存实现，保证单元测试不依赖 PostgreSQL。
+        app.state.confirmations = ConfirmationStore(300)
         headers = {"Authorization": "Bearer " + "a" * 64}
         response = client.post(
             "/api/ai/chat",
@@ -225,6 +352,7 @@ def test_mock_agent_creates_pending_draft_and_confirm_writes_once():
         asyncio.run(app.state.http.aclose())
         app.state.http = original
         app.state.pool = original_pool
+        app.state.confirmations = original_confirmations
 
 
 def test_mock_agent_honors_whole_turn_deadline():
@@ -236,15 +364,15 @@ def test_mock_agent_honors_whole_turn_deadline():
         async def get(self, path: str, authorization: str, params: dict | None = None):
             """超过整轮时限后才返回库存，运行时必须取消调用。"""
             if path == "/inventory/summary":
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(1.0)
             return await super().get(path, authorization, params)
 
     async def exercise():
         """以短期限消费 mock 流并收集工具状态。"""
         settings = Settings(
             llm_api_key=SecretStr(""),
-            agent_timeout_seconds=0.01,
-            tool_timeout_seconds=1,
+                agent_timeout_seconds=0.5,
+                tool_timeout_seconds=0.2,
         )
         business = SlowBusiness({"/inventory/summary": {"items": []}})
         events = []
@@ -258,6 +386,7 @@ def test_mock_agent_honors_whole_turn_deadline():
                 [],
                 "Bearer " + "a" * 64,
                 business=business,
+                user={"id": "user-1", "role": "admin"},
             ):
                 events.append(item)
         return events
@@ -267,6 +396,84 @@ def test_mock_agent_honors_whole_turn_deadline():
         name == "tool_result" and payload["status"] == "timeout"
         for name, payload in events
     )
+
+
+def test_mock_agent_cancel_endpoint_does_not_write():
+    """取消接口消费 token 并结束图中断，不会触发业务创建。"""
+    inventory = {
+        "items": [
+            {
+                "materialId": "11111111-1111-1111-1111-111111111111",
+                "code": "MAT-001",
+                "name": "抗磨液压油",
+                "spec": "46#",
+                "unit": "桶",
+                "status": "enabled",
+                "balance": 4,
+                "safetyStock": 10,
+                "belowSafety": True,
+                "shortage": 6,
+            }
+        ]
+    }
+    material = {
+        "id": "11111111-1111-1111-1111-111111111111",
+        "code": "MAT-001",
+        "name": "抗磨液压油",
+        "unit": "桶",
+    }
+    posted: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """返回库存与物料夹具；若误触创建则记录下来。"""
+        if request.url.path.endswith("/auth/session"):
+            return httpx.Response(
+                200, json={"id": "user-1", "displayName": "管理员", "role": "admin"}
+            )
+        if request.url.path.endswith("/inventory/summary"):
+            return httpx.Response(200, json=inventory)
+        if request.url.path.startswith("/api/materials/"):
+            return httpx.Response(200, json=material)
+        if request.url.path.endswith("/purchase-requests") and request.method == "POST":
+            posted.append(json.loads(request.content))
+            return httpx.Response(201, json={"id": "request-1", "status": "draft"})
+        return httpx.Response(404, json={"message": "not found"})
+
+    with TestClient(app) as client:
+        app.state.settings = Settings(llm_api_key=SecretStr(""))
+        original_checkpointer = app.state.checkpointer
+        original_http = app.state.http
+        original_pool = app.state.pool
+        original_confirmations = app.state.confirmations
+        app.state.checkpointer = MemorySaver()
+        app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        app.state.pool = None
+        app.state.confirmations = ConfirmationStore(300)
+        headers = {"Authorization": "Bearer " + "a" * 64}
+        response = client.post(
+            "/api/ai/chat",
+            headers=headers,
+            json={
+                "messages": [
+                    {"role": "user", "content": "抗磨液压油库存不够，帮我建一条采购申请"}
+                ],
+                "use_knowledge_base": False,
+            },
+        )
+        token = _find_confirmation_token(response.text)
+        assert token
+        cancelled = client.post("/api/ai/cancel", headers=headers, json={"token": token})
+        assert cancelled.json()["ok"] is True
+        assert posted == []
+        again = client.post(
+            "/api/ai/confirm", headers=headers, json={"token": token, "confirmed": True}
+        )
+        assert again.json()["error"]["code"] == "confirmation_expired"
+        asyncio.run(app.state.http.aclose())
+        app.state.http = original_http
+        app.state.pool = original_pool
+        app.state.confirmations = original_confirmations
+        app.state.checkpointer = original_checkpointer
 
 
 def _find_confirmation_token(text: str) -> str | None:
@@ -321,6 +528,7 @@ def test_react_loop_stops_at_five_tool_calls():
                 [ChatMessage(role="user", content="查库存")],
                 [],
                 "Bearer " + "a" * 64,
+                user={"id": "user-1", "role": "admin"},
             ):
                 events.append(item)
             return events

@@ -89,6 +89,13 @@ class ToolRuntime:
             await self._trace(trace_id, name, raw_arguments, execution, token_usage)
             return execution
 
+        # 模型可能虚构未公开的工具名，执行前必须按当前用户权限再过一次。
+        if not spec.allowed(context.permissions):
+            message = f"当前账号无权使用『{spec.display or name}』，请登录具备权限的账号后重试。"
+            execution = ToolExecution(name, failure("forbidden_tool", message), "forbidden", 0)
+            await self._trace(trace_id, name, raw_arguments, execution, token_usage)
+            return execution
+
         arguments, parse_error = self._parse_arguments(raw_arguments)
         if parse_error:
             execution = ToolExecution(name, parse_error, "invalid_arguments", 0)
@@ -194,6 +201,7 @@ class ToolRuntime:
             authorization=context.authorization,
             payload=payload,
             preview=preview,
+            thread_id=context.thread_id,
         )
         return {
             "token": token,

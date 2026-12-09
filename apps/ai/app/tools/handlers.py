@@ -5,7 +5,13 @@ from typing import Any
 from urllib.parse import quote
 
 from app.services.business_api import BusinessAPI, BusinessError
-from app.tools.models import DraftRequest, InventoryQuery, RequestStatusQuery, SupplierQuery
+from app.tools.models import (
+    DraftRequest,
+    InventoryQuery,
+    PendingApprovalQuery,
+    RequestStatusQuery,
+    SupplierQuery,
+)
 
 # 前端与模型共用的状态中文名，避免各处重复维护。
 REQUEST_STATUS_LABELS = {
@@ -24,6 +30,13 @@ class ToolContext:
 
     business: BusinessAPI
     authorization: str
+    # 服务端已校验的用户标识与角色，仅用于审计和权限判断。
+    user_id: str = ""
+    role: str = ""
+    # 权限集合在执行层再次校验，防止模型虚构未公开的工具名。
+    permissions: frozenset[str] = frozenset()
+    # 当前 LangGraph 会话线程，确认凭证用它恢复暂停的图。
+    thread_id: str = ""
 
 
 def success(data: Any) -> dict[str, Any]:
@@ -181,6 +194,26 @@ async def get_purchase_request_status(
     )
 
 
+async def list_pending_approvals(
+    args: PendingApprovalQuery, context: ToolContext
+) -> dict[str, Any]:
+    """查询当前审批人的待办申请；业务接口会再次校验审批角色。"""
+    result = await context.business.get("/approvals/pending", context.authorization)
+    items = result.get("items", []) if isinstance(result, dict) else []
+    normalized = [
+        {
+            "request_no": item.get("requestNo"),
+            "title": item.get("title"),
+            "applicant": (item.get("applicant") or {}).get("displayName"),
+            "total_amount": _to_float(item.get("totalAmount")),
+            "item_count": len(item.get("items") or []),
+            "submitted_at": item.get("submittedAt"),
+        }
+        for item in items[: args.limit]
+    ]
+    return success({"items": normalized, "count": len(normalized), "total": result.get("total", 0)})
+
+
 async def create_purchase_request_draft(args: DraftRequest, context: ToolContext) -> dict[str, Any]:
     """校验物料与供应商并生成预览；真正写入留到用户确认之后。"""
     preview_items = []
@@ -264,5 +297,6 @@ HANDLERS = {
     "get_inventory": get_inventory,
     "list_suppliers": list_suppliers,
     "get_purchase_request_status": get_purchase_request_status,
+    "list_pending_approvals": list_pending_approvals,
     "create_purchase_request_draft": create_purchase_request_draft,
 }

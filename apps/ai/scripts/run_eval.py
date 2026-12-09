@@ -207,6 +207,7 @@ async def run_case(case: dict[str, Any]) -> dict[str, Any]:
         [],
         "Bearer eval",
         business,
+        user={"id": "eval-user", "role": "admin"},
     ):
         if name == "tool_call":
             tools.append(payload["name"])

@@ -1,0 +1,58 @@
+"""图运行时装配，复用手写 Agent 已有的工具与业务客户端。"""
+
+import time
+from typing import Any
+
+import httpx
+from psycopg_pool import AsyncConnectionPool
+
+from app.agent.state import GraphRuntime
+from app.config import Settings
+from app.services.business_api import BusinessAPI
+from app.services.confirmations import ConfirmationStore, PendingWrite
+from app.tools.handlers import HANDLERS, ToolContext
+from app.tools.permissions import permissions_for_user
+from app.tools.registry import build_registry
+from app.tools.runtime import ToolRuntime
+
+
+def build_graph_runtime(
+    settings: Settings,
+    http: httpx.AsyncClient | None,
+    pool: AsyncConnectionPool | None,
+    confirmations: ConfirmationStore,
+    authorization: str,
+    user: dict[str, Any] | None,
+    *,
+    business: Any = None,
+    deadline: float | None = None,
+    thread_id: str = "",
+    pending_write: PendingWrite | None = None,
+) -> GraphRuntime:
+    """装配工具运行时；Authorization 只存在于本次运行内存中。"""
+    tool_runtime = ToolRuntime(
+        build_registry(HANDLERS, settings.tool_timeout_seconds),
+        confirmations,
+        pool,  # type: ignore[arg-type]
+    )
+    # 权限由服务端会话推导；匿名访问得到空集，业务工具不会出现在模型上下文中。
+    tool_context = ToolContext(
+        business or BusinessAPI(http, settings.api_base_url),  # type: ignore[arg-type]
+        authorization,
+        user_id=str((user or {}).get("id") or ""),
+        role=str((user or {}).get("role") or ""),
+        permissions=permissions_for_user(user),
+        thread_id=thread_id,
+    )
+    return GraphRuntime(
+        settings=settings,
+        http=http,
+        business=tool_context.business,
+        tool_runtime=tool_runtime,
+        tool_context=tool_context,
+        confirmations=confirmations,
+        pool=pool,
+        deadline=deadline or time.monotonic() + settings.agent_timeout_seconds,
+        thread_id=thread_id,
+        pending_write=pending_write,
+    )

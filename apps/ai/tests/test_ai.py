@@ -124,7 +124,9 @@ def test_chat_forwards_multiturn_and_streams_chunks():
         app.state.http = original
         assert response.status_code == 200
         assert "采购助手" in response.text
-        assert response.text.count("data:") == 3
+        # 新增 thread/node 事件后帧数不再固定为 3，按事件类型统计文字增量。
+        assert response.text.count("event: token") == 2
+        assert response.text.count("data: [DONE]") == 1
 
 
 def test_chat_hides_upstream_auth_errors():
@@ -222,7 +224,8 @@ def test_chat_emits_sources_and_injects_context(monkeypatch):
         assert '"sources":' in response.text
         assert "01-采购申请与审批.md" in response.text
         assert "根据制度[1]" in response.text
-        assert captured["body"]["tools"]
+        # 匿名访问不开放业务工具，请求体直接省略 tools，兼容不接受空数组的网关。
+        assert "tools" not in captured["body"]
         assert captured["body"]["messages"][0]["role"] == "system"
         assert "[1] 来源：01-采购申请与审批.md" in captured["body"]["messages"][0]["content"]
 

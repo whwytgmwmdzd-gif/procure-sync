@@ -1,0 +1,836 @@
+"""LangGraph 节点：准备上下文、模型决策、工具执行、人工确认与最终回答。"""
+
+import asyncio
+import json
+import logging
+import re
+import time
+from collections.abc import AsyncIterator
+from typing import Any
+from uuid import uuid4
+
+import httpx
+from langchain_core.runnables import RunnableConfig
+from langgraph.config import get_stream_writer
+from langgraph.types import interrupt
+
+from app.agent.errors import AgentUpstreamError
+from app.agent.events import AgentEvent, emit, node_event
+from app.agent.state import AgentState, GraphRuntime
+from app.schemas.api import ChatMessage
+from app.services.business_api import BusinessError
+from app.services.confirmations import PendingWrite
+from app.services.rag import build_messages
+from app.services.traces import record_trace
+from app.tools.handlers import REQUEST_STATUS_LABELS
+from app.tools.registry import openai_schema
+
+logger = logging.getLogger(__name__)
+
+# 从自然语言中提取单号的固定格式，与后端 createDocumentNo 保持一致。
+REQUEST_NO_PATTERN = re.compile(r"PR-\d{14}-\d{3}")
+# UUID 用于演示直接按物料 ID 建单的失败路径。
+UUID_PATTERN = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+# 物料名出现在“库存/结存/还有多少”之前是最常见的说法。
+MATERIAL_BEFORE_PATTERN = re.compile(
+    r"([\u4e00-\u9fa5A-Za-z0-9]{2,12}?)(?:的)?(?:库存|结存|还有多少|还剩|剩余)"
+)
+QUANTITY_PATTERN = re.compile(r"(?:数量|需要|申请)\s*([0-9]+(?:\.[0-9]+)?)")
+
+# 过滤口语中没有信息量的候选词，避免把“查一下”当成物料名。
+MATERIAL_STOPWORDS = {
+    "查一下",
+    "查询",
+    "一下",
+    "看看",
+    "帮我",
+    "请",
+    "还剩",
+    "还有",
+    "多少",
+    "库存",
+    "结存",
+    "的",
+    "是否",
+    "够吗",
+    "够不够",
+    "低于",
+    "安全线",
+    "安全库存",
+    "怎么样",
+}
+
+
+def _runtime(config: RunnableConfig) -> GraphRuntime:
+    """从运行时配置取回不参与检查点序列化的依赖。"""
+    return config["configurable"]["runtime"]
+
+
+def _last_user_query(messages: list[ChatMessage]) -> str:
+    """取最后一条用户消息作为检索和演示规则的输入。"""
+    return next((message.content for message in reversed(messages) if message.role == "user"), "")
+
+
+def _extract_material_name(query: str) -> str | None:
+    """从自然语言中猜物料名，猜不到时返回 None 表示查全部。"""
+    for match in MATERIAL_BEFORE_PATTERN.finditer(query):
+        candidate = match.group(1).strip()
+        # 去掉“的钢材”之类的前缀助词。
+        candidate = re.sub(r"^(的|帮我|请|查一下|查询|看看)", "", candidate)
+        if candidate and candidate not in MATERIAL_STOPWORDS:
+            return candidate
+    return None
+
+
+def _extract_supplier_keyword(query: str) -> str | None:
+    """从“找华北供应商”中提取关键字，纯“供应商”查询不附加筛选。"""
+    match = re.search(r"([\u4e00-\u9fa5A-Za-z0-9]{2,12})供应商", query)
+    if not match:
+        return None
+    candidate = re.sub(r"^(查找|查询|列出|看看|找|的|全部)", "", match.group(1))
+    return candidate if candidate and candidate not in {"列出", "查询"} else None
+
+
+def _extract_quantity(query: str) -> float | None:
+    """提取“数量 50”之类的数字，用于构造缺参数的演示调用。"""
+    match = QUANTITY_PATTERN.search(query)
+    return float(match.group(1)) if match else None
+
+
+def _parse_arguments(raw_arguments: Any) -> Any:
+    """解析模型给出的 JSON 参数；解析失败保留原文交给运行时给出中文错误。"""
+    if not raw_arguments:
+        return {}
+    try:
+        return json.loads(raw_arguments)
+    except (TypeError, ValueError):
+        return raw_arguments
+
+
+def _collect_tool_calls(raw_calls: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+    """补齐缺失的调用 ID 并过滤空调用，保证回填结构合法。"""
+    calls = []
+    for index in sorted(raw_calls):
+        call = raw_calls[index]
+        if not call["function"]["name"]:
+            continue
+        if not call.get("id"):
+            call["id"] = f"call_{uuid4().hex[:12]}"
+        calls.append(call)
+    return calls
+
+
+def _mock_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """构造与模型输出结构一致的演示工具调用。"""
+    return {
+        "id": f"call_{uuid4().hex[:12]}",
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
+    }
+
+
+def _inventory_summary(items: list[dict[str, Any]]) -> str:
+    """把库存结果拼成简短中文说明，演示模式不依赖模型措辞。"""
+    if not items:
+        return "没有查询到物料库存。"
+    lines = []
+    for item in items[:10]:
+        safety = item.get("safety_stock")
+        safety_text = f"{safety:g}{item.get('unit') or ''}" if safety is not None else "未设置"
+        balance = float(item.get("balance") or 0)
+        unit = item.get("unit") or ""
+        line = f"{item.get('name')}：结存 {balance:g}{unit}，安全库存 {safety_text}"
+        if item.get("below_safety"):
+            line += f"，低于安全线，缺 {float(item.get('shortage') or 0):g}"
+        lines.append(line)
+    return "库存情况：\n" + "\n".join(lines)
+
+
+def _mock_result_text(tool_name: str, data: dict[str, Any]) -> str:
+    """把单个工具结果转换为演示模式最终文本。"""
+    if tool_name == "list_suppliers":
+        items = data.get("items", [])
+        lines = [
+            f"{item.get('name')}（{item.get('code')}，{item.get('status_label')}）"
+            for item in items[:10]
+        ]
+        return "供应商：\n" + "\n".join(lines) if lines else "没有查询到供应商。"
+    if tool_name == "get_purchase_request_status":
+        return (
+            f"采购申请 {data.get('request_no')} 当前状态：{data.get('status_label')}；"
+            f"标题：{data.get('title')}；金额：{data.get('total_amount')}。"
+        )
+    return json.dumps(data, ensure_ascii=False)
+
+
+def _error_message(result: dict[str, Any], fallback: str) -> str:
+    """从工具结果中取出可读中文错误。"""
+    return (result.get("error") or {}).get("message") or fallback
+
+
+def _mock_intent(query: str) -> dict[str, Any]:
+    """按现有演示规则解析用户意图，保持 20 条评估集行为不变。"""
+    text = query.strip()
+    request_no = REQUEST_NO_PATTERN.search(text)
+    supplier_intent = "供应商" in text
+    stock_intent = any(
+        keyword in text
+        for keyword in ["库存", "结存", "安全库存", "低于安全线", "还剩", "还有多少"]
+    )
+    deficit = any(keyword in text for keyword in ["不够", "不足", "缺", "补货", "低于"])
+    ask_only = any(
+        keyword in text
+        for keyword in ["够吗", "够不够", "充足", "需要建", "要不要建", "要不要申请"]
+    )
+    quantity = _extract_quantity(text)
+    material_id = UUID_PATTERN.search(text)
+    material_name = _extract_material_name(text)
+    create_verb = any(keyword in text for keyword in ["建", "创建", "补货", "申请单", "采购申请"])
+    create_intent = (
+        create_verb
+        and not request_no
+        and not ask_only
+        and (
+            material_name is not None
+            or material_id is not None
+            or quantity is not None
+            or deficit
+        )
+    )
+    return {
+        "text": text,
+        "request_no": request_no,
+        "supplier_intent": supplier_intent,
+        "stock_intent": stock_intent,
+        "create_intent": create_intent,
+        "ask_only": ask_only,
+        "quantity": quantity,
+        "material_id": material_id,
+        "material_name": material_name,
+    }
+
+
+def _mock_decide(
+    state: AgentState,
+    runtime: GraphRuntime,
+    writer: Any,
+) -> dict[str, Any]:
+    """无 Key 时的确定性决策，仍然走同一套图、工具与确认节点。"""
+    query = state.get("query") or ""
+    intent = _mock_intent(query)
+    stage = int(state.get("mock_stage") or 0)
+    text = intent["text"]
+
+    if stage == 0:
+        # 匿名访问不开放业务工具，直接提示登录，避免回放一串鉴权失败。
+        wants_business = (
+            intent["request_no"]
+            or intent["supplier_intent"]
+            or intent["stock_intent"]
+            or intent["create_intent"]
+        )
+        if wants_business and not runtime.tool_context.permissions:
+            content = "请先登录后再查询库存、供应商、审批待办或创建采购申请。"
+            emit(writer, "token", {"content": content})
+            return {
+                "final_text": content,
+                "answer_streamed": True,
+                "mock_stage": stage + 1,
+            }
+
+        if intent["request_no"]:
+            return {
+                "pending_tool_calls": [
+                    _mock_tool_call(
+                        "get_purchase_request_status",
+                        {"request_no": intent["request_no"].group(0)},
+                    )
+                ],
+                "mock_stage": stage + 1,
+            }
+
+        if intent["supplier_intent"]:
+            return {
+                "pending_tool_calls": [
+                    _mock_tool_call(
+                        "list_suppliers", {"keyword": _extract_supplier_keyword(text)}
+                    )
+                ],
+                "mock_stage": stage + 1,
+            }
+
+        if (
+            intent["create_intent"]
+            and intent["material_name"] is None
+            and intent["material_id"] is None
+        ):
+            # 只有数量、没有物料时故意让运行时校验失败，演示结构化错误。
+            arguments = (
+                {"items": [{"quantity": intent["quantity"]}]}
+                if intent["quantity"] is not None
+                else {}
+            )
+            return {
+                "pending_tool_calls": [
+                    _mock_tool_call("create_purchase_request_draft", arguments)
+                ],
+                "mock_stage": stage + 1,
+            }
+
+        if intent["material_id"] and intent["create_intent"]:
+            return {
+                "pending_tool_calls": [
+                    _mock_tool_call(
+                        "create_purchase_request_draft",
+                        {
+                            "items": [
+                                {
+                                    "material_id": intent["material_id"].group(0),
+                                    "quantity": intent["quantity"] or 1,
+                                }
+                            ]
+                        },
+                    )
+                ],
+                "mock_stage": stage + 1,
+            }
+
+        if intent["stock_intent"] or intent["create_intent"]:
+            return {
+                "pending_tool_calls": [
+                    _mock_tool_call(
+                        "get_inventory", {"material_name": intent["material_name"]}
+                    )
+                ],
+                "mock_stage": stage + 1,
+            }
+
+        content = (
+            "当前未配置 AI_LLM_API_KEY，处于确定性演示模式。"
+            "可以问我库存、供应商或申请单状态，例如“抗磨液压油库存还剩多少，"
+            "不够的话帮我建一条采购申请”。"
+        )
+        emit(writer, "token", {"content": content})
+        return {"final_text": content, "answer_streamed": True, "mock_stage": stage + 1}
+
+    last_tool = state.get("last_tool") or {}
+    name = str(last_tool.get("name") or "")
+    data = last_tool.get("data") or {}
+    result = {
+        "ok": bool(last_tool.get("ok")),
+        "data": data,
+        "error": last_tool.get("error"),
+    }
+
+    if name == "get_inventory":
+        if not result["ok"]:
+            content = _error_message(result, "查询库存失败。")
+            emit(writer, "token", {"content": content})
+            return {"final_text": content, "answer_streamed": True, "mock_stage": stage + 1}
+        items = data.get("items", [])
+        if not intent["create_intent"]:
+            summary = _inventory_summary(items)
+            if intent["ask_only"] and items and not any(item.get("below_safety") for item in items):
+                summary += "\n库存充足，不需要创建采购申请。"
+            emit(writer, "token", {"content": summary})
+            return {"final_text": summary, "answer_streamed": True, "mock_stage": stage + 1}
+        below = [item for item in items if item.get("below_safety")]
+        if not below:
+            content = "当前库存充足，不需要创建采购申请。"
+            emit(writer, "token", {"content": content})
+            return {"final_text": content, "answer_streamed": True, "mock_stage": stage + 1}
+        draft_items = [
+            {
+                "material_id": item["material_id"],
+                "quantity": max(1.0, float(item.get("shortage") or 0)),
+                "unit_price": 0,
+                "remark": "AI 助手按安全库存缺口生成",
+            }
+            for item in below[:3]
+        ]
+        return {
+            "pending_tool_calls": [
+                _mock_tool_call("create_purchase_request_draft", {"items": draft_items})
+            ],
+            "mock_stage": stage + 1,
+        }
+
+    if name in {"list_suppliers", "get_purchase_request_status"}:
+        if not result["ok"]:
+            content = _error_message(result, f"{name} 执行失败。")
+        else:
+            content = _mock_result_text(name, data)
+        emit(writer, "token", {"content": content})
+        return {"final_text": content, "answer_streamed": True, "mock_stage": stage + 1}
+
+    if name == "create_purchase_request_draft":
+        if not result["ok"]:
+            content = _error_message(result, "生成采购申请草案失败。")
+        else:
+            content = "已生成采购申请草案，请核对后确认；确认前不会写入系统。"
+        emit(writer, "token", {"content": content})
+        return {"final_text": content, "answer_streamed": True, "mock_stage": stage + 1}
+
+    content = "没有需要继续执行的工具，请补充问题后重试。"
+    emit(writer, "token", {"content": content})
+    return {"final_text": content, "answer_streamed": True, "mock_stage": stage + 1}
+
+
+async def prepare(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+    """把前端历史与知识库片段组装成模型消息，并重置本轮状态。"""
+    writer = get_stream_writer()
+    node_event(writer, "prepare", "start")
+    runtime = _runtime(config)
+    input_messages = [
+        ChatMessage.model_validate(row) for row in (state.get("input_messages") or [])
+    ]
+    query = _last_user_query(input_messages)
+    chat_messages = build_messages(
+        input_messages,
+        state.get("hits") or [],
+        tool_enabled=True,
+    )
+    update: AgentState = {
+        "run_id": state.get("run_id") or str(uuid4()),
+        "user_id": runtime.tool_context.user_id,
+        "query": query,
+        "chat_messages": chat_messages,
+        "tool_calls_used": 0,
+        "model_calls": 0,
+        "mock_stage": 0,
+        "pending_usage": None,
+        "pending_tool_calls": [],
+        "pending_confirmation": None,
+        "confirmation_decision": None,
+        "confirmation_result": None,
+        "confirmation_status": None,
+        "confirmation_error": None,
+        "final_text": "",
+        "answer_streamed": False,
+        "limit_reached": False,
+        "fatal_error": False,
+        "last_tool": None,
+    }
+    node_event(writer, "prepare", "end")
+    return update
+
+
+async def decide(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+    """根据配置调用真实模型或确定性演示规则，产出工具调用或最终回答。"""
+    writer = get_stream_writer()
+    node_event(writer, "decide", "start")
+    runtime = _runtime(config)
+    if not runtime.settings.llm_configured:
+        update = _mock_decide(state, runtime, writer)
+    else:
+        update = await _model_decide(state, runtime, writer)
+    node_event(writer, "decide", "end")
+    return update
+
+
+async def _model_decide(
+    state: AgentState,
+    runtime: GraphRuntime,
+    writer: Any,
+) -> dict[str, Any]:
+    """真实模型节点：流式输出 token，并把工具调用留给 tools 节点。"""
+    timeout_notice = (
+        f"本轮处理已达到 {runtime.settings.agent_timeout_seconds:.0f} 秒上限，"
+        "请缩小问题范围后重试。"
+    )
+    if time.monotonic() >= runtime.deadline:
+        emit(writer, "token", {"content": timeout_notice})
+        return {"final_text": timeout_notice, "answer_streamed": True}
+    if runtime.http is None:
+        emit(
+            writer,
+            "error",
+            {"code": "llm_unavailable", "message": "模型客户端未初始化，请稍后重试。"},
+        )
+        return {"fatal_error": True, "answer_streamed": True}
+
+    # 只向模型公开当前角色可用的工具，避免它尝试越权调用后再失败。
+    tool_schemas = [
+        openai_schema(spec)
+        for spec in runtime.tool_runtime.registry.values()
+        if spec.allowed(runtime.tool_context.permissions)
+    ]
+    chat_messages = list(state.get("chat_messages") or [])
+    collected: dict[str, Any] = {"content": "", "tool_calls": {}, "usage": None}
+    try:
+        remaining = max(runtime.deadline - time.monotonic(), 0.1)
+        async with asyncio.timeout(remaining):
+            async for name, payload in _stream_completion(
+                runtime.settings,
+                runtime.http,
+                chat_messages,
+                tool_schemas,
+                runtime.deadline,
+                collected,
+            ):
+                emit(writer, name, payload)
+    except (TimeoutError, httpx.TimeoutException):
+        emit(writer, "token", {"content": timeout_notice})
+        return {"final_text": timeout_notice, "answer_streamed": True}
+    except AgentUpstreamError as error:
+        emit(writer, "error", {"code": error.code, "message": error.message})
+        return {"fatal_error": True, "answer_streamed": True}
+
+    calls = _collect_tool_calls(collected["tool_calls"])
+    content = str(collected["content"])
+    usage = (collected["usage"] or {}).get("total_tokens")
+    if calls:
+        chat_messages.append(
+            {
+                "role": "assistant",
+                "content": content or None,
+                "tool_calls": calls,
+            }
+        )
+        return {
+            "chat_messages": chat_messages,
+            "pending_tool_calls": calls,
+            "pending_usage": usage,
+            "model_calls": int(state.get("model_calls") or 0) + 1,
+            "answer_streamed": False,
+            "final_text": "",
+        }
+
+    if not content.strip():
+        content = "模型没有返回内容，请重试或补充问题。"
+        emit(writer, "token", {"content": content})
+    return {
+        "chat_messages": chat_messages,
+        "pending_tool_calls": [],
+        "model_calls": int(state.get("model_calls") or 0) + 1,
+        "final_text": content,
+        "answer_streamed": bool(content.strip()),
+    }
+
+
+async def execute_tools(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+    """执行模型要求的工具；写入工具只生成草案并进入人工确认中断。"""
+    writer = get_stream_writer()
+    node_event(writer, "tools", "start")
+    runtime = _runtime(config)
+    calls = state.get("pending_tool_calls") or []
+    messages = list(state.get("chat_messages") or [])
+    used = int(state.get("tool_calls_used") or 0)
+    pending_usage = state.get("pending_usage")
+    last_tool: dict[str, Any] | None = state.get("last_tool")
+    pending_confirmation: dict[str, Any] | None = None
+    limit_reached = False
+    limit_notice = (
+        f"已达到本轮工具调用上限（{runtime.settings.agent_max_tool_calls} 次），"
+        "请补充信息后重试。"
+    )
+
+    for index, call in enumerate(calls):
+        if used >= runtime.settings.agent_max_tool_calls:
+            emit(writer, "token", {"content": limit_notice})
+            limit_reached = True
+            break
+        used += 1
+        function = call.get("function") or {}
+        name = str(function.get("name") or "")
+        spec = runtime.tool_runtime.registry.get(name)
+        arguments = _parse_arguments(function.get("arguments"))
+        call_id = call.get("id") or f"call_{uuid4().hex[:12]}"
+        emit(
+            writer,
+            "tool_call",
+            {
+                "id": call_id,
+                "name": name,
+                "display": spec.display if spec else name,
+                "arguments": arguments,
+                "read_only": spec.read_only if spec else True,
+            },
+        )
+        execution = await runtime.tool_runtime.execute(
+            name,
+            arguments,
+            runtime.tool_context,
+            state.get("run_id") or str(uuid4()),
+            token_usage=pending_usage if index == 0 else None,
+            deadline=runtime.deadline,
+        )
+        emit(
+            writer,
+            "tool_result",
+            {
+                "id": call_id,
+                "name": name,
+                "display": spec.display if spec else name,
+                "ok": execution.result.get("ok", False),
+                "data": execution.result.get("data"),
+                "error": execution.result.get("error"),
+                "confirmation": execution.confirmation,
+                "status": execution.status,
+                "duration_ms": execution.duration_ms,
+            },
+        )
+        messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": json.dumps(execution.result, ensure_ascii=False),
+            }
+        )
+        last_tool = {
+            "name": name,
+            "ok": execution.result.get("ok", False),
+            "data": execution.result.get("data"),
+            "error": execution.result.get("error"),
+            "status": execution.status,
+        }
+        pending_usage = None
+        if execution.confirmation:
+            pending_confirmation = {
+                "tool_name": name,
+                "tool_call_id": call.get("id"),
+                "preview": execution.confirmation.get("draft") or {},
+                "expires_at": execution.confirmation.get("expires_at"),
+                "ttl_seconds": execution.confirmation.get("ttl_seconds"),
+                "thread_id": runtime.thread_id,
+            }
+            emit(
+                writer,
+                "token",
+                {"content": "已生成采购申请草案，请核对后确认；确认前不会写入系统。"},
+            )
+            break
+
+    node_event(writer, "tools", "end")
+    update: AgentState = {
+        "chat_messages": messages,
+        "tool_calls_used": used,
+        "pending_tool_calls": [],
+        "pending_usage": pending_usage,
+        "last_tool": last_tool,
+        "pending_confirmation": pending_confirmation,
+        "limit_reached": limit_reached,
+    }
+    if limit_reached:
+        update["answer_streamed"] = True
+        update["final_text"] = limit_notice
+    return update
+
+
+async def await_confirmation(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+    """暂停图执行，等待 /confirm 或 /cancel 恢复。"""
+    writer = get_stream_writer()
+    node_event(writer, "await_confirmation", "start")
+    pending = state.get("pending_confirmation") or {}
+    decision = interrupt({"confirmation": pending})
+    if not isinstance(decision, dict):
+        decision = {"decision": "cancelled"}
+    node_event(writer, "await_confirmation", "end")
+    return {"confirmation_decision": str(decision.get("decision") or "cancelled")}
+
+
+async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+    """恢复执行后处理人工决定；批准时才真正调用 NestJS 创建申请。"""
+    writer = get_stream_writer()
+    node_event(writer, "apply_confirmation", "start")
+    runtime = _runtime(config)
+    decision = state.get("confirmation_decision")
+    if decision == "cancelled":
+        content = "已取消本次创建，草案不会写入系统。"
+        node_event(writer, "apply_confirmation", "end")
+        return {
+            "pending_confirmation": None,
+            "confirmation_status": "cancelled",
+            "confirmation_result": None,
+            "final_text": content,
+            "answer_streamed": False,
+        }
+    if decision != "approved":
+        content = "确认凭证不存在、已使用或已过期，请重新生成草案。"
+        node_event(writer, "apply_confirmation", "end")
+        return {
+            "pending_confirmation": None,
+            "confirmation_status": "expired",
+            "confirmation_error": {"code": "confirmation_expired", "message": content},
+            "final_text": content,
+            "answer_streamed": False,
+        }
+
+    pending: PendingWrite | None = runtime.pending_write
+    if pending is None:
+        content = "确认凭证不存在、已使用或已过期，请重新生成草案。"
+        node_event(writer, "apply_confirmation", "end")
+        return {
+            "pending_confirmation": None,
+            "confirmation_status": "expired",
+            "confirmation_error": {"code": "confirmation_expired", "message": content},
+            "final_text": content,
+            "answer_streamed": False,
+        }
+
+    started = time.perf_counter()
+    try:
+        created = await runtime.business.post(
+            "/purchase-requests", runtime.tool_context.authorization, pending.payload
+        )
+        if not isinstance(created, dict):
+            raise ValueError("业务接口返回结构不符合约定")
+    except BusinessError as error:
+        await record_trace(
+            runtime.pool,  # type: ignore[arg-type]
+            trace_id=pending.trace_id,
+            tool_name=pending.tool_name,
+            arguments=pending.preview,
+            status="confirm_failed",
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            error={"code": error.code, "message": error.message},
+        )
+        node_event(writer, "apply_confirmation", "end")
+        return {
+            "pending_confirmation": None,
+            "confirmation_status": "failed",
+            "confirmation_error": {"code": error.code, "message": error.message},
+            "final_text": error.message,
+            "answer_streamed": False,
+        }
+    except Exception:
+        logger.exception("确认创建失败：trace_id=%s", pending.trace_id)
+        await record_trace(
+            runtime.pool,  # type: ignore[arg-type]
+            trace_id=pending.trace_id,
+            tool_name=pending.tool_name,
+            arguments=pending.preview,
+            status="confirm_failed",
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            error={"code": "internal_error", "message": "确认创建失败"},
+        )
+        node_event(writer, "apply_confirmation", "end")
+        return {
+            "pending_confirmation": None,
+            "confirmation_status": "failed",
+            "confirmation_error": {
+                "code": "internal_error",
+                "message": "确认创建失败，请稍后重试。",
+            },
+            "final_text": "确认创建失败，请稍后重试。",
+            "answer_streamed": False,
+        }
+
+    await record_trace(
+        runtime.pool,  # type: ignore[arg-type]
+        trace_id=pending.trace_id,
+        tool_name=pending.tool_name,
+        arguments=pending.preview,
+        status="confirmed",
+        duration_ms=int((time.perf_counter() - started) * 1000),
+    )
+    status = str(created.get("status") or "draft")
+    label = REQUEST_STATUS_LABELS.get(status, status)
+    content = f"已创建采购申请 {created.get('requestNo')}（{label}）。"
+    node_event(writer, "apply_confirmation", "end")
+    return {
+        "pending_confirmation": None,
+        "confirmation_status": "confirmed",
+        "confirmation_result": created,
+        "final_text": content,
+        "answer_streamed": False,
+    }
+
+
+async def finalize(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+    """补齐最终文本或结束标记，保证没有工具调用时也有可读输出。"""
+    writer = get_stream_writer()
+    node_event(writer, "finalize", "start")
+    if not state.get("answer_streamed") and not state.get("fatal_error"):
+        content = state.get("final_text") or "本轮处理已结束，请补充问题后重试。"
+        emit(writer, "token", {"content": content})
+    node_event(writer, "finalize", "end")
+    return {"finished": True}
+
+
+async def _stream_completion(
+    settings: Any,
+    http: httpx.AsyncClient,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    deadline: float,
+    state: dict[str, Any],
+) -> AsyncIterator[AgentEvent]:
+    """调用 OpenAI 兼容流式接口，解析文字增量与工具调用增量。"""
+    remaining = max(deadline - time.monotonic(), 0.1)
+    payload = {
+        "model": settings.llm_model,
+        "stream": True,
+        "messages": messages,
+        "stream_options": {"include_usage": True},
+    }
+    # 匿名或角色没有可用工具时省略 tools，兼容不接受空数组的模型网关。
+    if tools:
+        payload["tools"] = tools
+    headers = {"Authorization": f"Bearer {settings.llm_api_key.get_secret_value()}"}
+    url = f"{settings.llm_base_url.rstrip('/')}/chat/completions"
+    timeout = httpx.Timeout(remaining, connect=min(10, remaining))
+
+    # 少数兼容网关不认 stream_options，遇到 400 时去掉后重试一次。
+    for attempt in range(2):
+        async with http.stream(
+            "POST", url, headers=headers, json=payload, timeout=timeout
+        ) as response:
+            if response.status_code >= 400:
+                body = (await response.aread()).decode("utf-8", "ignore")
+                if attempt == 0 and response.status_code == 400 and "stream_options" in body:
+                    payload.pop("stream_options", None)
+                    continue
+                logger.warning("模型服务返回 HTTP %s", response.status_code)
+                raise AgentUpstreamError(
+                    "llm_unavailable",
+                    "模型服务调用失败，请检查模型配置、网络或额度。",
+                )
+            async for line in response.aiter_lines():
+                if line.startswith("event:"):
+                    continue
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if not data:
+                    continue
+                if data == "[DONE]":
+                    return
+                try:
+                    chunk = json.loads(data)
+                except ValueError as error:
+                    raise AgentUpstreamError(
+                        "llm_invalid_response", "模型返回了无法解析的流式数据。"
+                    ) from error
+                if isinstance(chunk, dict) and chunk.get("error"):
+                    raise AgentUpstreamError(
+                        "llm_unavailable", "模型服务返回错误，请稍后重试。"
+                    )
+                if isinstance(chunk, dict) and chunk.get("usage"):
+                    state["usage"] = chunk["usage"]
+                for choice in chunk.get("choices", []) if isinstance(chunk, dict) else []:
+                    delta = choice.get("delta") or {}
+                    content = delta.get("content")
+                    if isinstance(content, str) and content:
+                        state["content"] += content
+                        yield "token", {"content": content}
+                    for tool_call in delta.get("tool_calls") or []:
+                        index = tool_call.get("index", 0)
+                        current = state["tool_calls"].setdefault(
+                            index,
+                            {
+                                "id": "",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            },
+                        )
+                        if tool_call.get("id"):
+                            current["id"] = tool_call["id"]
+                        function = tool_call.get("function") or {}
+                        if function.get("name"):
+                            current["function"]["name"] += function["name"]
+                        if function.get("arguments"):
+                            current["function"]["arguments"] += function["arguments"]
+            return

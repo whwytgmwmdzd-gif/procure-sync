@@ -223,3 +223,8 @@ packages/shared     前后端共享的 DTO 类型（仅类型，不含运行时�
 - 任务拆分：先收拢未提交的 RAG/知识库改动并单独提交，再补 NestJS 只读接口、工具 schema 与运行时、手写 ReAct 循环、确认接口、trace 表、前端工具过程/确认卡片和 20 条评估集，最后跑真实链路。
 - AI 生成：`apps/ai/app/tools/` 四个 Pydantic 工具定义、注册表、执行器；`agent.py` 流式 ReAct 与无 Key mock；`/confirm`、`/traces`、`ai.tool_traces`；`inventory/summary` 与 `purchase-requests/by-no/:no`；前端 `AiToolStage`、确认卡片与重试；评估脚本和文档。
 - 审查修改：真实模型验证两次工具调用和确认创建，第二次确认返回 `confirmation_expired`；修正物料名提取把“库存”并入名称、状态枚举缺少“已入库”等多处问题；ruff、18 项单元测试、20 条评估、前后端构建通过。多工具并行、对话记忆、权限矩阵和共享确认存储仍未实现。
+
+### LangGraph Agent 编排
+- 任务拆分：先保留现有工具、SSE 与确认契约，再把决策/工具/确认拆成图节点，最后接入 Postgres 检查点并验证中断恢复。
+- AI 生成：`app/agent/` 的 `graph.py`、`state.py`、`nodes.py`、`runtime.py`，`services/agent.py` 门面，`/api/ai/cancel`、`thread` 与 `node` SSE 事件，`ai.confirmations.thread_id`，检查点依赖与 `docs/langgraph-agent.md`。
+- 审查修改：确认 Vue 仍直连 FastAPI，工具回调 NestJS 并透传 Authorization；检查点使用独立 `search_path=ai`，不保存 JWT；`/confirm` 消费 token 后恢复图，`/cancel` 不写业务表；`pytest` 30 passed、5 skipped，`ruff check .`、20 条评估和真实 Postgres 检查点恢复用例通过，真实模型回归与浏览器多轮联调待验证。

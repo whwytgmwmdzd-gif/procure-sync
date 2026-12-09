@@ -91,3 +91,15 @@ health 实际返回 HTTP 200：
 - Agent 已有 4 个白名单工具、5 次调用上限、30 秒整轮超时、8 秒工具超时和一次性确认 token；多工具并行、对话记忆、工具权限矩阵和确认凭证共享存储尚未实现。
 - 评估集为确定性 mock 场景，尚未建立真实模型召回率、回答正确性、提示注入、性能和额度评估。
 - 原有未提交的 RAG/知识库改动已先单独提交为 `1133f18`，Agent 改动在其后作为干净增量提交。
+
+## LangGraph 编排与检查点（2026-12-09）
+
+- 新增 `apps/ai/app/agent/`：`graph.py` 装配 `prepare → decide → tools → await_confirmation → apply_confirmation → finalize`，`state.py` 定义可序列化状态，`nodes.py` 复用原 `ToolRuntime` 与业务工具。
+- 官方 `langgraph 0.6.11`、`langgraph-checkpoint-postgres 2.0.25` 已安装到开发虚拟环境；`pyproject.toml` 声明 `langgraph>=0.6,<1` 与 `langgraph-checkpoint-postgres>=2,<3`。
+- `AsyncPostgresSaver` 使用独立连接池和 `search_path=ai`，实测创建 `ai.checkpoints`、`ai.checkpoint_blobs`、`ai.checkpoint_writes`、`ai.checkpoint_migrations` 四张表，未写入 public schema。
+- 真实 PostgreSQL 用例 `test_langgraph_checkpoint_persists_in_ai_schema_and_resumes`：先跑到人工确认中断，关闭连接池，再新建连接池和编译图实例恢复，成功创建申请且只写入一次；测试后删除自身检查点行。
+- 单元图测试覆盖正常模型工具链、工具失败、确认中断、确认恢复、取消不写入、同一 completed thread 的下一轮、5 次工具上限和无 Key 演示链路；`MemorySaver` 测试不依赖外网。
+- `pytest`：30 passed、5 skipped；`ruff check .` 通过；20 条评估集 20/20 通过。显式数据库用例新增 1 项并单独通过。
+- SSE 契约保留 `token`、`tool_call`、`tool_result`、`sources`、`warning`、`error` 与 `[DONE]`；新增旧前端可忽略的 `thread`、`node` 事件，确认卡片仍从 `tool_result.confirmation` 取得 token。
+- `/api/ai/confirm` 现在消费 token、复检角色并恢复图，由 `apply_confirmation` 调用 NestJS 创建；`/api/ai/cancel` 消费 token 后以 `cancelled` 恢复图，不写业务表。旧版无 `thread_id` 的凭证保留直接创建兼容路径。
+- 未验证：真实模型在 LangGraph 下的完整回归、浏览器端多轮 `thread` 事件联调、检查点保留/清理策略、低端设备性能和多工具并行。

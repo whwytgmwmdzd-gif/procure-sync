@@ -95,6 +95,7 @@
 import { nextTick, onBeforeUnmount, ref } from 'vue'
 
 import {
+  cancelAiDraft,
   confirmAiDraft,
   streamAiChat,
   type AiMessage,
@@ -120,6 +121,8 @@ const messagesElement = ref<HTMLElement | null>(null)
 const userStore = useUserStore()
 /** 取消控制器同时中止浏览器读取与服务端上游调用。 */
 let controller: AbortController | null = null
+/** 当前会话的检查点线程，服务端首次响应后保存。 */
+let threadId = ''
 
 /** 停止当前生成，保留已经收到的文字。 */
 function stop(): void {
@@ -199,6 +202,9 @@ async function runTurn(index: number): Promise<void> {
           message.content += text
           scrollToBottom()
         },
+        onThread: (id) => {
+          threadId = id
+        },
         onSources: (sources) => {
           message.sources = sources
         },
@@ -226,7 +232,8 @@ async function runTurn(index: number): Promise<void> {
           scrollToBottom()
         }
       },
-      accessToken()
+      accessToken(),
+      threadId
     )
   } catch (cause) {
     if (!controller.signal.aborted) {
@@ -242,6 +249,8 @@ async function runTurn(index: number): Promise<void> {
 async function send(): Promise<void> {
   const question = input.value.trim()
   if (!question || loading.value) return
+  // 仍有待确认卡片时开启新检查点线程，避免把新问题恢复成旧中断。
+  if (messages.value.some((item) => item.confirmation)) threadId = ''
   messages.value.push({ role: 'user', content: question })
   const index = messages.value.length
   messages.value.push({ role: 'assistant', content: '' })
@@ -254,6 +263,8 @@ async function send(): Promise<void> {
 async function retry(index: number): Promise<void> {
   const message = messages.value[index]
   if (!message || loading.value) return
+  // 重试按新一轮执行，避免复用已经失败或暂停的检查点。
+  threadId = ''
   message.content = ''
   message.tools = []
   message.sources = undefined
@@ -290,8 +301,11 @@ async function confirmDraft(index: number): Promise<void> {
 function cancelConfirmation(index: number): void {
   const message = messages.value[index]
   if (!message) return
+  const token = message.confirmation?.token
   message.confirmation = undefined
   message.confirmError = ''
+  // 取消请求失败不阻断本地交互，token 仍会在 TTL 后自然过期。
+  if (token) void cancelAiDraft(token, accessToken()).catch(() => undefined)
   messages.value.push({ role: 'assistant', content: '已取消本次创建，草案不会写入系统。' })
   scrollToBottom()
 }

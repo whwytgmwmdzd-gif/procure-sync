@@ -1,15 +1,20 @@
 """FastAPI 启动入口：缺少模型密钥或数据库时仍可提供健康检查。"""
 
+import logging
 from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from app.config import get_settings
-from app.db.connection import create_pool
+from app.db.connection import create_checkpoint_pool, create_pool
 from app.routers.api import router
 from app.services.confirmations import ConfirmationStore
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -18,14 +23,41 @@ async def lifespan(application: FastAPI):
     # 应用状态只持有依赖对象，不保存跨用户聊天历史。
     application.state.settings = get_settings()
     application.state.pool = create_pool()
-    # 写入类工具的确认凭证默认保存在单进程内存，重启后自动失效。
+    # 检查点连接池使用独立 search_path，避免 LangGraph 表落到 public。
+    application.state.checkpoint_pool = create_checkpoint_pool()
+    application.state.checkpointer = MemorySaver()
+    # 确认凭证写入 ai.confirmations，多实例共享且重启后仍能按 TTL 校验。
     application.state.confirmations = ConfirmationStore(
-        application.state.settings.confirm_ttl_seconds
+        application.state.settings.confirm_ttl_seconds,
+        application.state.pool,
     )
-    async with application.state.pool:
+    pool_opened = False
+    try:
+        # 数据库离线时仍允许服务启动，健康检查会明确报告 degraded。
+        await application.state.pool.open(wait=True)
+        pool_opened = True
+        # 初始化命令通常先建好 ai schema；这里兜底本地先启动服务的场景。
+        async with application.state.pool.connection() as connection:
+            await connection.execute("CREATE SCHEMA IF NOT EXISTS ai")
+        await application.state.checkpoint_pool.open()
+        saver = AsyncPostgresSaver(application.state.checkpoint_pool)
+        await saver.setup()
+        application.state.checkpointer = saver
+    except Exception:
+        # 数据库或检查点不可用时保留内存检查点，健康检查会标记 degraded。
+        logger.warning("AI 数据库或 LangGraph 检查点初始化失败", exc_info=True)
+        application.state.checkpointer = MemorySaver()
+    try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10)) as client:
             application.state.http = client
             yield
+    finally:
+        if pool_opened:
+            await application.state.pool.close()
+        try:
+            await application.state.checkpoint_pool.close()
+        except Exception:
+            logger.debug("关闭检查点连接池时已处于关闭状态", exc_info=True)
 
 
 # 模块级实例供 uvicorn 导入，初始化建表由独立命令显式执行。
