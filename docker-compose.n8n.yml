@@ -1,0 +1,74 @@
+name: procure-sync-n8n
+
+services:
+  procure-sync-ai-n8n:
+    image: procure-sync-ai:latest
+    build:
+      context: .
+      dockerfile: apps/ai/Dockerfile
+    container_name: procure-sync-ai-n8n
+    restart: unless-stopped
+    environment:
+      # 复用宿主机现有 PostgreSQL，避免接管或重建业务数据库容器。
+      AI_DATABASE_URL: postgresql://${POSTGRES_USER:-procure}:${POSTGRES_PASSWORD:-procure}@host.docker.internal:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-procure_sync}
+      # 容器访问宿主机模型服务时不能使用 127.0.0.1，n8n 专用变量避免覆盖本地开发配置。
+      AI_LLM_BASE_URL: ${N8N_AI_LLM_BASE_URL:-http://host.docker.internal:3425/v1}
+      AI_LLM_API_KEY: ${AI_LLM_API_KEY:-}
+      AI_LLM_MODEL: ${AI_LLM_MODEL:-gpt-4o-mini}
+      AI_EMBEDDING_BASE_URL: ${N8N_AI_EMBEDDING_BASE_URL:-http://host.docker.internal:11434/v1}
+      AI_EMBEDDING_API_KEY: ${AI_EMBEDDING_API_KEY:-}
+      AI_EMBEDDING_MODEL: ${AI_EMBEDDING_MODEL:-}
+      AI_EMBEDDING_DIM: ${AI_EMBEDDING_DIM:-1024}
+      # 访问地址可由 host.docker.internal 改写，但显式别名保持既有文档向量空间一致。
+      AI_EMBEDDING_IDENTITY: ${AI_EMBEDDING_IDENTITY:-}
+      AI_KB_TOP_K: ${AI_KB_TOP_K:-3}
+      AI_KB_MIN_SIMILARITY: ${AI_KB_MIN_SIMILARITY:-0.45}
+      AI_CHUNK_SIZE: ${AI_CHUNK_SIZE:-800}
+      AI_CHUNK_OVERLAP: ${AI_CHUNK_OVERLAP:-120}
+      AI_MAX_UPLOAD_BYTES: ${AI_MAX_UPLOAD_BYTES:-10485760}
+      AI_API_BASE_URL: http://host.docker.internal:${API_PORT:-3000}/api
+      AI_AGENT_MAX_TOOL_CALLS: ${AI_AGENT_MAX_TOOL_CALLS:-5}
+      AI_AGENT_TIMEOUT_SECONDS: ${AI_AGENT_TIMEOUT_SECONDS:-30}
+      AI_TOOL_TIMEOUT_SECONDS: ${AI_TOOL_TIMEOUT_SECONDS:-8}
+      AI_CONFIRM_TTL_SECONDS: ${AI_CONFIRM_TTL_SECONDS:-300}
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    ports:
+      - '127.0.0.1:${N8N_AI_PORT:-8001}:8000'
+    volumes:
+      # 本机缓存镜像复用依赖，业务代码始终读取当前工作区版本。
+      - ./apps/ai/app:/app/app:ro
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:3.4.5
+    container_name: procure-sync-n8n
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      GENERIC_TIMEZONE: ${TZ:-Asia/Shanghai}
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
+      N8N_EDITOR_BASE_URL: ${N8N_EDITOR_BASE_URL:-http://localhost:5678}
+      N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL:-http://localhost:5678/}
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: 'true'
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: 'false'
+      N8N_DIAGNOSTICS_ENABLED: 'false'
+      N8N_VERSION_NOTIFICATIONS_ENABLED: 'false'
+      PROCURE_API_BASE_URL: http://host.docker.internal:${API_PORT:-3000}/api
+      PROCURE_AI_BASE_URL: http://procure-sync-ai-n8n:8000
+      PROCURE_USERNAME: ${N8N_PROCURE_USERNAME:-${ADMIN_USERNAME:-admin}}
+      PROCURE_PASSWORD: ${N8N_PROCURE_PASSWORD:-${ADMIN_PASSWORD:-}}
+      N8N_BRIDGE_SECRET: ${AI_N8N_BRIDGE_TOKEN:-}
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    ports:
+      - '127.0.0.1:${N8N_PORT:-5678}:5678'
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+    depends_on:
+      - procure-sync-ai-n8n
+
+volumes:
+  n8n_data:

@@ -54,8 +54,8 @@ class OpenAIEmbedding:
         self.settings = settings
         # 客户端生命周期由应用管理。
         self.client = client
-        # 同模型不同网关也可能使用不同权重，地址参与向量空间标识。
-        self.identity = (
+        # 同模型不同网关也可能使用不同权重；显式别名仅用于访问地址不同但模型完全一致的容器。
+        self.identity = settings.embedding_identity or (
             f"openai:{settings.embedding_base_url.rstrip('/')}"
             f":{settings.embedding_model}:{settings.embedding_dim}"
         )

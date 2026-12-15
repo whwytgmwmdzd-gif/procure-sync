@@ -228,3 +228,8 @@ packages/shared     前后端共享的 DTO 类型（仅类型，不含运行时�
 - 任务拆分：先保留现有工具、SSE 与确认契约，再把决策/工具/确认拆成图节点，最后接入 Postgres 检查点并验证中断恢复。
 - AI 生成：`app/agent/` 的 `graph.py`、`state.py`、`nodes.py`、`runtime.py`，`services/agent.py` 门面，`/api/ai/cancel`、`thread` 与 `node` SSE 事件，`ai.confirmations.thread_id`，检查点依赖与 `docs/langgraph-agent.md`。
 - 审查修改：确认 Vue 仍直连 FastAPI，工具回调 NestJS 并透传 Authorization；检查点使用独立 `search_path=ai`，不保存 JWT；`/confirm` 消费 token 后恢复图，`/cancel` 不写业务表；`pytest` 30 passed、5 skipped，`ruff check .`、20 条评估和真实 Postgres 检查点恢复用例通过，真实模型回归与浏览器多轮联调待验证。
+
+### Web 助手 n8n 后端开关
+- 任务拆分：先把 FastAPI 的 `/api/ai/chat` 按 `AI_AGENT_BACKEND` 分流，再新增受桥接密钥保护的 n8n Webhook 工作流并透传当前用户 Bearer Token，最后通过 Vue 实际使用的 SSE 协议做端到端验收。
+- AI 生成：`n8n_agent.py` Webhook 适配器、`AI_N8N_WEBHOOK_URL` / `AI_N8N_BRIDGE_TOKEN` 配置、`procure-assistant-webhook.json` 十四节点工作流、`AI_EMBEDDING_IDENTITY` 向量空间别名、Compose 环境注入、桥接单测与 `docs/n8n.md` 说明；测试环境固定使用 Python 后端，避免本地 `.env` 切换 n8n 后污染旧用例。
+- 审查修改：修复运行中 API 镜像过旧导致 `/auth/session` 404；将会话标识稳定哈希为 32 位，规避模型上游对长会话 ID 的 400；补齐 n8n 分支 `[DONE]` 结束帧。工作流新增“知识库检索 → 整理知识库上下文 → Agent”，并还原 `sources`、`warning` 事件。真实提问命中 3 个知识库片段并返回带编号引用的回答，n8n `executionId=23` 确认检索、Agent、回复和 `Respond to Webhook` 全部成功；AI 测试 `34 passed, 5 skipped`，`ruff check` 通过。

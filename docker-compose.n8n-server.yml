@@ -1,0 +1,45 @@
+name: procure-sync-n8n-server
+
+services:
+  n8n:
+    # 服务器只启动 n8n，复用主 Compose 中已运行的 API 与 PostgreSQL。
+    # 使用 Docker Hub 标准镜像名，让服务器 daemon.json 中的镜像加速生效。
+    image: n8nio/n8n:latest
+    container_name: procure-sync-n8n
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      GENERIC_TIMEZONE: ${TZ:-Asia/Shanghai}
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
+      N8N_EDITOR_BASE_URL: ${N8N_EDITOR_BASE_URL:-http://localhost:5678}
+      N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL:-http://localhost:5678/}
+      # HTTP 临时演示必须允许非安全 Cookie，面试结束后应切换 HTTPS。
+      N8N_SECURE_COOKIE: 'false'
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: 'true'
+      # 工作流通过表达式读取采购系统地址和演示账号。
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: 'false'
+      N8N_DIAGNOSTICS_ENABLED: 'false'
+      N8N_VERSION_NOTIFICATIONS_ENABLED: 'false'
+      PROCURE_API_BASE_URL: http://host.docker.internal:${API_PORT:-3000}/api
+      # 服务器版 n8n 与主 AI 容器分属不同 Compose，通过宿主机端口访问检索接口。
+      PROCURE_AI_BASE_URL: http://host.docker.internal:${AI_PORT:-8000}
+      PROCURE_USERNAME: ${N8N_PROCURE_USERNAME:-${ADMIN_USERNAME:-admin}}
+      PROCURE_PASSWORD: ${N8N_PROCURE_PASSWORD:-}
+      N8N_BRIDGE_SECRET: ${AI_N8N_BRIDGE_TOKEN:-}
+      AI_KB_TOP_K: ${AI_KB_TOP_K:-3}
+      AI_KB_MIN_SIMILARITY: ${AI_KB_MIN_SIMILARITY:-0.45}
+    extra_hosts:
+      # Linux 上显式映射宿主机网关，保证 n8n 可以访问主 Compose 暴露的端口。
+      - host.docker.internal:host-gateway
+    ports:
+      # 默认允许公网访问，可通过 N8N_BIND_ADDRESS 收紧到 127.0.0.1。
+      - '${N8N_BIND_ADDRESS:-0.0.0.0}:${N8N_PORT:-5678}:5678'
+    volumes:
+      # 保留 n8n 账号、加密密钥和工作流数据；不要使用 down -v 清理。
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+
+volumes:
+  n8n_data:

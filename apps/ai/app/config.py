@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import Field, SecretStr, model_validator
@@ -29,12 +30,20 @@ class Settings(BaseSettings):
     llm_api_key: SecretStr = SecretStr("")
     # 默认模型名仅在填写密钥后参与调用。
     llm_model: str = "gpt-4o-mini"
+    # 对话编排后端；默认保留现有 LangGraph，切换 n8n 时显式配置。
+    agent_backend: Literal["python", "n8n"] = "python"
+    # n8n Webhook 仅供 FastAPI 内部调用，不直接暴露给浏览器。
+    n8n_webhook_url: str = ""
+    # FastAPI 与 n8n 共享的内部请求密钥，避免公开 Webhook 被任意调用。
+    n8n_bridge_token: SecretStr = SecretStr("")
     # 向量配置任一项填写后必须补齐，避免意外混用本地与远程向量。
     embedding_base_url: str = ""
     # 远程向量接口凭据不会输出到健康检查。
     embedding_api_key: SecretStr = SecretStr("")
     # 模型名参与向量空间标识。
     embedding_model: str = ""
+    # 可选向量空间别名；不同容器即使访问地址不同，也可显式复用同一份文档向量。
+    embedding_identity: str = ""
     # pgvector HNSW 的 vector 类型索引最多支持 2000 维。
     embedding_dim: int = Field(default=1024, ge=1, le=2000)
     # 单轮最多注入的知识库片段数，过多会挤压对话上下文。
@@ -74,6 +83,16 @@ class Settings(BaseSettings):
         """拒绝不前进的切分窗口，避免导入时无限循环。"""
         if self.chunk_overlap >= self.chunk_size:
             raise ValueError("AI_CHUNK_OVERLAP 必须小于 AI_CHUNK_SIZE")
+        return self
+
+    @model_validator(mode="after")
+    def validate_n8n_backend(self) -> "Settings":
+        """选择 n8n 时必须完整配置地址和桥接密钥，避免启动后静默失败。"""
+        if self.agent_backend == "n8n":
+            if not self.n8n_webhook_url:
+                raise ValueError("AI_AGENT_BACKEND=n8n 时必须配置 AI_N8N_WEBHOOK_URL")
+            if not self.n8n_bridge_token.get_secret_value():
+                raise ValueError("AI_AGENT_BACKEND=n8n 时必须配置 AI_N8N_BRIDGE_TOKEN")
         return self
 
     @property

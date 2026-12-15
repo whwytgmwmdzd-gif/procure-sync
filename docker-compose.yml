@@ -49,6 +49,10 @@ services:
     build:
       context: .
       dockerfile: apps/ai/Dockerfile
+      args:
+        # 允许部署机器通过根目录 .env 切换 PyPI 镜像，默认使用清华源。
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+        PIP_TRUSTED_HOST: ${PIP_TRUSTED_HOST:-pypi.tuna.tsinghua.edu.cn}
     container_name: procure-sync-ai
     restart: unless-stopped
     environment:
@@ -56,10 +60,14 @@ services:
       AI_LLM_BASE_URL: ${AI_LLM_BASE_URL:-https://api.openai.com/v1}
       AI_LLM_API_KEY: ${AI_LLM_API_KEY:-}
       AI_LLM_MODEL: ${AI_LLM_MODEL:-gpt-4o-mini}
+      AI_AGENT_BACKEND: ${AI_AGENT_BACKEND:-python}
+      AI_N8N_WEBHOOK_URL: ${AI_N8N_WEBHOOK_URL:-}
+      AI_N8N_BRIDGE_TOKEN: ${AI_N8N_BRIDGE_TOKEN:-}
       AI_EMBEDDING_BASE_URL: ${AI_EMBEDDING_BASE_URL:-}
       AI_EMBEDDING_API_KEY: ${AI_EMBEDDING_API_KEY:-}
       AI_EMBEDDING_MODEL: ${AI_EMBEDDING_MODEL:-}
       AI_EMBEDDING_DIM: ${AI_EMBEDDING_DIM:-1024}
+      AI_EMBEDDING_IDENTITY: ${AI_EMBEDDING_IDENTITY:-}
       AI_KB_TOP_K: ${AI_KB_TOP_K:-3}
       AI_KB_MIN_SIMILARITY: ${AI_KB_MIN_SIMILARITY:-0.45}
       AI_CHUNK_SIZE: ${AI_CHUNK_SIZE:-800}

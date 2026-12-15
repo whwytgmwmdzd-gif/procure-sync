@@ -1,0 +1,150 @@
+{
+  "name": "采购智能查询助手",
+  "nodes": [
+    {
+      "parameters": {
+        "public": false,
+        "mode": "hostedChat",
+        "options": {
+          "responseMode": "lastNode",
+          "inputPlaceholder": "请输入库存、采购申请或审批问题",
+          "title": "采购智能查询助手",
+          "subtitle": "查询库存、采购申请状态和审批待办",
+          "initialMessages": "你好，我可以查询库存、采购申请状态和审批待办。"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -640,
+        0
+      ],
+      "id": "26b971e6-56c3-4fc1-991c-a12e1ef32af1",
+      "name": "收到聊天消息时",
+      "webhookId": "procure-sync-assistant"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.PROCURE_API_BASE_URL + '/auth/login' }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ username: $env.PROCURE_USERNAME, password: $env.PROCURE_PASSWORD }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -384,
+        0
+      ],
+      "id": "3a242564-25d8-4862-b504-80164e9e3835",
+      "name": "登录采购系统",
+      "notes": "账号由 Docker 环境变量 PROCURE_USERNAME / PROCURE_PASSWORD 注入，不写入工作流。"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.PROCURE_AI_BASE_URL + '/api/ai/chat' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $json.accessToken }}"
+            },
+            {
+              "name": "Accept",
+              "value": "text/event-stream"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ messages: [{ role: 'user', content: $('收到聊天消息时').first().json.chatInput }], use_knowledge_base: true }) }}",
+        "options": {
+          "timeout": 35000,
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "sse"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -128,
+        0
+      ],
+      "id": "18b05ef1-6c02-4418-9652-6b55b2a32089",
+      "name": "调用采购 Agent",
+      "notes": "复用项目现有 FastAPI Agent、工具权限矩阵和知识库检索。"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// 将 FastAPI 的 SSE 事件整理成 n8n Chat Trigger 要求的 output 字段。\nconst raw = typeof $json.sse === 'string' ? $json.sse : '';\nconst answer = [];\nconst notices = [];\n\nfor (const block of raw.split(/\\r?\\n\\r?\\n/)) {\n  const eventName = block.match(/^event:\\s*(.+)$/m)?.[1]?.trim() ?? 'message';\n  const dataText = block\n    .split(/\\r?\\n/)\n    .filter((line) => line.startsWith('data:'))\n    .map((line) => line.slice(5).trimStart())\n    .join('\\n');\n\n  if (!dataText || dataText === '[DONE]') continue;\n\n  try {\n    const payload = JSON.parse(dataText);\n    if (eventName === 'token' && payload.content) answer.push(payload.content);\n    if ((eventName === 'warning' || eventName === 'error') && payload.message) notices.push(payload.message);\n  } catch {\n    // 非 JSON 数据不进入最终回复，避免把协议片段直接展示给用户。\n  }\n}\n\nconst output = [...notices, answer.join('')].filter(Boolean).join('\\n\\n');\nreturn { output: output || '本轮没有收到可展示的回复，请检查 AI 服务执行日志。' };"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        128,
+        0
+      ],
+      "id": "bc238d7d-0047-45e6-804c-c0a98f4c42f4",
+      "name": "整理聊天回复",
+      "notes": "output 是聊天窗口读取的最终回复字段。"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "收到聊天消息时": {
+      "main": [
+        [
+          {
+            "node": "登录采购系统",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "登录采购系统": {
+      "main": [
+        [
+          {
+            "node": "调用采购 Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "调用采购 Agent": {
+      "main": [
+        [
+          {
+            "node": "整理聊天回复",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "370f3a3c-373f-4eb7-b30c-5c14b01381d9",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

@@ -33,6 +33,7 @@ from app.services.agent import stream_agent
 from app.services.business_api import BusinessAPI, BusinessError
 from app.services.documents import extract_text, save_document, search_documents, split_text
 from app.services.embedding import create_embedding
+from app.services.n8n_agent import stream_n8n_agent
 from app.services.rag import retrieve_sources
 from app.services.traces import recent_traces, record_trace
 from app.tools.handlers import failure
@@ -143,6 +144,32 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
         client_thread_id, thread_id = _scoped_thread_id(user, body.thread_id)
         # 前端保存该值并在后续轮次回传，确认恢复才能找到同一个检查点线程。
         yield sse_event("thread", {"thread_id": client_thread_id})
+        if settings.agent_backend == "n8n":
+            if user is None or not authorization:
+                yield sse_error("unauthorized", "登录状态已失效，请重新登录后使用 n8n 助手。")
+                yield "data: [DONE]\n\n"
+                return
+            try:
+                async with asyncio.timeout(max(0.001, deadline - time.monotonic())):
+                    async for name, payload in stream_n8n_agent(
+                        settings,
+                        request.app.state.http,
+                        body.messages,
+                        authorization,
+                        user,
+                        thread_id,
+                        use_knowledge_base=body.use_knowledge_base,
+                    ):
+                        if await request.is_disconnected():
+                            return
+                        yield sse_event(name, payload)
+            except TimeoutError:
+                yield sse_event("token", {"content": timeout_message})
+            except Exception:
+                logger.exception("n8n 工作流桥接失败：thread_id=%s", thread_id)
+                yield sse_error("n8n_failed", "n8n 工作流处理失败，请稍后重试。")
+            yield "data: [DONE]\n\n"
+            return
         query = next(
             (message.content for message in reversed(body.messages) if message.role == "user"),
             "",
