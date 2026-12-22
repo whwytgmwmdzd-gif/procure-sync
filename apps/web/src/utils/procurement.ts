@@ -68,6 +68,19 @@ export function formatMoney(value: string | number | null | undefined): string {
 }
 
 /**
+ * 数量格式化：库存和申请数量最多保留四位小数并去除无意义尾零
+ * @param value 数量值
+ * @returns 适合界面展示的数量文本
+ */
+export function formatQuantity(value: string | number | null | undefined): string {
+  const numeric = Number(value ?? 0)
+  if (!Number.isFinite(numeric)) {
+    return '-'
+  }
+  return numeric.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
+}
+
+/**
  * 时间格式化
  * @param value ISO 时间字符串
  * @returns 本地日期时间

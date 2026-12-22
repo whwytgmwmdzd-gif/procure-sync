@@ -34,5 +34,5 @@ onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
 </script>
 
 <style scoped>
-.analytics-chart { width: 100%; height: 240px; min-width: 0; }
+.analytics-chart { width: 100%; height: 100%; min-width: 0; min-height: 90px; }
 </style>

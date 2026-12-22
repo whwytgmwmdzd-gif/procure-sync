@@ -3,7 +3,13 @@
     <template #header>
       <div class="toolbar">
         <BusinessHeading code="05" title="库存流水" description="登记出入库与盘点调整，按关联单号核对库存变动。" />
-        <el-button v-if="userStore.canReview" type="primary" @click="openDialog">登记库存变动</el-button>
+        <el-button
+          v-if="userStore.can('inventory:create')"
+          type="primary"
+          @click="openDialog()"
+        >
+          登记库存变动
+        </el-button>
       </div>
     </template>
 
@@ -26,13 +32,38 @@
       <el-table-column prop="quantity" label="数量" width="120" />
       <el-table-column prop="referenceNo" label="关联单号" width="190" />
       <el-table-column prop="remark" label="备注" min-width="180" />
+      <el-table-column
+        v-if="userStore.can('inventory:edit') || userStore.can('inventory:delete')"
+        label="操作"
+        width="136"
+        fixed="right"
+      >
+        <template #default="{ row }">
+          <el-button
+            v-if="userStore.can('inventory:edit')"
+            size="small"
+            @click="openDialog(row)"
+          >
+            修改
+          </el-button>
+          <el-button
+            v-if="userStore.can('inventory:delete')"
+            size="small"
+            type="danger"
+            plain
+            @click="removeMovement(row)"
+          >
+            删除
+          </el-button>
+        </template>
+      </el-table-column>
     </el-table>
 
-    <el-dialog v-model="dialogVisible" title="登记库存变动" width="520px">
+    <el-dialog v-model="dialogVisible" :title="editing ? '修改库存流水' : '登记库存变动'" width="520px">
       <el-form :model="form" label-width="90px">
         <el-form-item label="变动类型" required><el-radio-group v-model="form.type" @change="form.quantity = 1"><el-radio-button value="IN">入库</el-radio-button><el-radio-button value="OUT">出库</el-radio-button><el-radio-button value="ADJUST">盘点调整</el-radio-button></el-radio-group></el-form-item>
         <el-form-item label="物料" required>
-          <el-select v-model="form.materialId" placeholder="选择物料" style="width: 100%">
+          <el-select v-model="form.materialId" placeholder="选择物料" style="width: 100%" :disabled="Boolean(editing)">
             <el-option
               v-for="material in materials"
               :key="material.id"
@@ -62,7 +93,7 @@
 
 <script setup lang="ts">
 import BusinessHeading from '@/components/business-heading.vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { onMounted, reactive, ref } from 'vue'
 
 import {
@@ -74,7 +105,7 @@ import {
 import { formatDateTime } from '@/utils/procurement'
 import { useUserStore } from '@/stores/user'
 
-/** 库存写入权限与服务端校验一致。 */
+/** 当前登录会话，用于按按钮权限显示操作。 */
 const userStore = useUserStore()
 
 /** 库存流水列表 */
@@ -85,6 +116,8 @@ const materials = ref<MaterialRecord[]>([])
 const loading = ref(false)
 /** 弹窗显示状态 */
 const dialogVisible = ref(false)
+/** 正在修改的库存流水，空值表示新增 */
+const editing = ref<StockMovementRecord>()
 /** 保存按钮加载状态 */
 const saving = ref(false)
 /** 入库登记表单 */
@@ -105,9 +138,19 @@ async function loadData(): Promise<void> {
   }
 }
 
-/** 打开入库弹窗 */
-function openDialog(): void {
-  Object.assign(form, { materialId: '', type: 'IN', quantity: 1, referenceNo: '', remark: '' })
+/**
+ * 打开库存流水弹窗
+ * @param row 传入表示修改，不传表示新建
+ */
+function openDialog(row?: StockMovementRecord): void {
+  editing.value = row
+  Object.assign(form, {
+    materialId: row?.materialId ?? '',
+    type: row?.type ?? 'IN',
+    quantity: row ? Number(row.quantity) : 1,
+    referenceNo: row?.referenceNo ?? '',
+    remark: row?.remark ?? ''
+  })
   dialogVisible.value = true
 }
 
@@ -120,13 +163,37 @@ async function submit(): Promise<void> {
 
   saving.value = true
   try {
-    await inventoryApi.create({ ...form })
-    ElMessage.success('库存变动已登记')
+    if (editing.value) {
+      await inventoryApi.update(editing.value.id, { ...form })
+      ElMessage.success('库存流水已更新')
+    } else {
+      await inventoryApi.create({ ...form })
+      ElMessage.success('库存变动已登记')
+    }
     dialogVisible.value = false
     await loadData()
   } finally {
     saving.value = false
   }
+}
+
+/**
+ * 确认后删除库存流水
+ * @param row 库存流水
+ */
+async function removeMovement(row: StockMovementRecord): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      '确定删除这条库存流水吗？删除前会重新校验物料结存，不能出现负库存。',
+      '删除库存流水',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  await inventoryApi.remove(row.id)
+  ElMessage.success('库存流水已删除')
+  await loadData()
 }
 
 onMounted(loadData)

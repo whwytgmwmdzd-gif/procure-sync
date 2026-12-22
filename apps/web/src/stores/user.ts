@@ -14,8 +14,34 @@ export const useUserStore = defineStore('user', () => {
 
   /** 是否已登录 */
   const isLoggedIn = computed(() => Boolean(token.value))
-  /** 审批入口按当前会话角色展示，操作权限由后端复核 */
-  const canReview = computed(() => ['admin', 'approver'].includes(user.value?.role?.code ?? ''))
+  /** 是否管理员：管理员可见物料下拉配置等管理入口 */
+  const isAdmin = computed(() => user.value?.role?.code === 'admin')
+  /** 当前角色拥有的按钮级权限编码 */
+  const permissions = computed(() => user.value?.role?.permissions ?? [])
+
+  /**
+   * 判断当前账号是否拥有指定权限，管理员始终放行
+   * @param code 按钮或页面权限编码
+   * @returns 是否允许显示或调用
+   */
+  function can(code: string): boolean {
+    return isAdmin.value || permissions.value.includes(code)
+  }
+
+  /**
+   * 判断当前账号是否拥有任意一个指定权限
+   * @param codes 候选权限编码
+   * @returns 是否存在可访问权限
+   */
+  function canAny(codes: string[]): boolean {
+    return isAdmin.value || codes.some((code) => permissions.value.includes(code))
+  }
+
+  /** 审批动作权限，菜单入口使用 approvals:view */
+  const canReview = computed(() => canAny(['approvals:approve', 'approvals:reject']))
+
+  /** 经营全景查看权限：拥有基础工作台查看权限的普通人员也可只读查看 */
+  const canViewOperations = computed(() => can('dashboard:view'))
 
   /** 解析本地缓存的用户信息 */
   function parseUser(): UserDto | null {
@@ -48,5 +74,5 @@ export const useUserStore = defineStore('user', () => {
     localStorage.removeItem(USER_KEY)
   }
 
-  return { token, user, isLoggedIn, canReview, setSession, logout }
+  return { token, user, isLoggedIn, isAdmin, permissions, can, canAny, canReview, canViewOperations, setSession, logout }
 })

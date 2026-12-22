@@ -6,6 +6,52 @@ export interface AiSource {
   chunkIndex: number
   /** 与用户问题的余弦相似度。 */
   similarity: number
+  /** 来源分层：知识库片段或业务回执，前端据此分组展示。 */
+  kind?: 'knowledge' | 'business'
+}
+
+/** 工具回执：业务数字的来源接口与观测时间，回答可据此追溯。 */
+export interface AiReceipt {
+  /** 回执号，写入工具日志并在回答中引用。 */
+  result_ref: string
+  /** 数据来源接口，例如 GET /inventory/summary。 */
+  source_scope: string
+  /** 观测时间（ISO 8601）。 */
+  observed_at: string
+  /** 回执对应状态。 */
+  status: string
+  /** 本轮回执序号，对应回答中的 [D1]、[D2]。 */
+  index?: number
+  /** 回执类型，业务数据固定为 business。 */
+  kind?: string
+}
+
+/** 后端持久化的会话摘要，用于历史记录列表。 */
+export interface AiConversationSummary {
+  /** 会话 UUID，同时作为后续聊天线程标识。 */
+  id: string
+  /** 首条用户问题生成的标题。 */
+  title: string
+  /** 会话创建时间。 */
+  createdAt: string
+  /** 最近一条消息写入时间。 */
+  updatedAt: string
+  /** 当前保存的消息数量。 */
+  messageCount: number
+}
+
+/** 后端返回的完整会话，用于刷新页面后恢复聊天视图。 */
+export interface AiConversationDetail {
+  /** 会话 UUID。 */
+  id: string
+  /** 会话标题。 */
+  title: string
+  /** 会话创建时间。 */
+  createdAt: string
+  /** 会话最近更新时间。 */
+  updatedAt: string
+  /** 按时间正序排列的历史消息。 */
+  messages: AiMessage[]
 }
 
 /** 工具执行阶段，前端据此展示“正在查询/已完成/失败”。 */
@@ -20,6 +66,8 @@ export interface AiToolStage {
   status: 'running' | 'done' | 'error' | 'pending'
   /** 一行过程说明，例如“已找到 3 条物料”。 */
   detail: string
+  /** 工具回执，展开后可查看来源接口与观测时间。 */
+  receipt?: AiReceipt | null
 }
 
 /** 待确认采购申请中的一条明细。 */
@@ -66,6 +114,10 @@ export interface AiConfirmation {
   ttl_seconds: number
   /** 待确认草案。 */
   draft: AiDraft
+  /** 命中金额、缺价或异常明细等条件时建议转人工复核。 */
+  handoff_required?: boolean
+  /** 结构化复核原因，前端统一翻译为中文提示。 */
+  handoff_reasons?: string[]
 }
 
 /** 创建成功的采购申请摘要。 */
@@ -86,6 +138,10 @@ export interface AiMessage {
   content: string
   /** 助手回答使用的知识库片段，用户消息不携带。 */
   sources?: AiSource[]
+  /** 本消息保存的非致命告警，重新打开历史会话时继续展示。 */
+  warning?: string
+  /** 本轮失败的责任方，决定前端给出重试还是补充信息。 */
+  errorOwner?: 'user' | 'system' | 'upstream' | 'permission' | 'agent'
   /** 本轮工具调用过程。 */
   tools?: AiToolStage[]
   /** 等待用户确认的写入操作。 */
@@ -124,6 +180,8 @@ export interface AiToolResultEvent extends AiToolCallEvent {
   status: string
   /** 执行耗时毫秒数。 */
   duration_ms: number
+  /** 数据回执，前端可展开查看来源与观测时间。 */
+  receipt?: AiReceipt | null
 }
 
 /** 流式回调集合，避免组件关心 SSE 帧格式。 */
@@ -145,6 +203,106 @@ export interface AiStreamHandlers {
 /** AI 服务基地址，Compose 中使用同源路径。 */
 function aiBaseUrl(): string {
   return (import.meta.env.VITE_AI_BASE_URL || 'http://localhost:8000').replace(/\/$/, '')
+}
+
+/** 会话历史接口要求当前用户令牌，匿名时不发起请求。 */
+function aiHeaders(accessToken?: string): Record<string, string> {
+  return accessToken ? { Authorization: `Bearer ${accessToken}` } : {}
+}
+
+/** 把后端消息元数据中的知识库来源恢复成前端展示结构。 */
+function conversationSources(meta: Record<string, unknown>): AiSource[] {
+  if (!Array.isArray(meta.sources)) return []
+  return meta.sources.flatMap((source) => {
+    if (!source || typeof source !== 'object') return []
+    const item = source as Record<string, unknown>
+    if (typeof item.filename !== 'string' || typeof item.similarity !== 'number') return []
+    const chunkIndex = item.chunk_index ?? item.chunkIndex
+    if (typeof chunkIndex !== 'number') return []
+    return [{
+      filename: item.filename,
+      chunkIndex,
+      similarity: item.similarity,
+      kind: item.kind === 'business' ? 'business' : 'knowledge'
+    }]
+  })
+}
+
+/** 读取当前登录用户最近的历史会话。 */
+export async function listAiConversations(accessToken?: string): Promise<AiConversationSummary[]> {
+  if (!accessToken) return []
+  const response = await fetch(`${aiBaseUrl()}/api/ai/conversations`, {
+    headers: aiHeaders(accessToken)
+  })
+  if (!response.ok) throw new Error(`加载历史会话失败（${response.status}）`)
+  const payload = await response.json() as {
+    items: Array<{
+      id: string
+      title: string
+      created_at: string
+      updated_at: string
+      message_count: number
+    }>
+  }
+  return payload.items.map((item) => ({
+    id: item.id,
+    title: item.title,
+    createdAt: item.created_at,
+    updatedAt: item.updated_at,
+    messageCount: item.message_count
+  }))
+}
+
+/** 加载指定会话及最近一百条消息。 */
+export async function getAiConversation(
+  conversationId: string,
+  accessToken?: string
+): Promise<AiConversationDetail> {
+  if (!accessToken) throw new Error('登录状态已失效，请重新登录')
+  const response = await fetch(
+    `${aiBaseUrl()}/api/ai/conversations/${encodeURIComponent(conversationId)}`,
+    { headers: aiHeaders(accessToken) }
+  )
+  if (!response.ok) throw new Error(`加载会话失败（${response.status}）`)
+  const payload = await response.json() as {
+    id: string
+    title: string
+    created_at: string
+    updated_at: string
+    messages: Array<{
+      role: 'system' | 'user' | 'assistant' | 'tool'
+      content: string
+      meta: Record<string, unknown>
+      created_at: string
+    }>
+  }
+  return {
+    id: payload.id,
+    title: payload.title,
+    createdAt: payload.created_at,
+    updatedAt: payload.updated_at,
+    messages: payload.messages
+      .filter((message) => message.role === 'user' || message.role === 'assistant')
+      .map((message) => ({
+        role: message.role as 'user' | 'assistant',
+        content: message.content,
+        sources: conversationSources(message.meta),
+        warning: typeof message.meta.warning === 'string' ? message.meta.warning : undefined
+      }))
+  }
+}
+
+/** 删除指定历史会话，后端会级联清理对应消息。 */
+export async function deleteAiConversation(
+  conversationId: string,
+  accessToken?: string
+): Promise<void> {
+  if (!accessToken) throw new Error('登录状态已失效，请重新登录')
+  const response = await fetch(
+    `${aiBaseUrl()}/api/ai/conversations/${encodeURIComponent(conversationId)}`,
+    { method: 'DELETE', headers: aiHeaders(accessToken) }
+  )
+  if (!response.ok) throw new Error(`删除会话失败（${response.status}）`)
 }
 
 /**
@@ -221,10 +379,12 @@ function handleFrame(eventName: string, payload: Record<string, unknown>, handle
         filename: string
         chunk_index: number
         similarity: number
+        kind?: string
       }) => ({
         filename: source.filename,
         chunkIndex: source.chunk_index,
-        similarity: source.similarity
+        similarity: source.similarity,
+        kind: source.kind === 'business' ? 'business' : 'knowledge'
       }))
     )
     return
@@ -235,7 +395,10 @@ function handleFrame(eventName: string, payload: Record<string, unknown>, handle
   }
   if (eventName === 'error') {
     const message = typeof payload.message === 'string' ? payload.message : 'AI 服务调用失败'
-    throw new Error(message)
+    // 把责任方挂在 Error 上，调用层据此选择下一步动作而不是一律重试。
+    const failure = new Error(message) as Error & { owner?: string }
+    failure.owner = typeof payload.owner === 'string' ? payload.owner : 'system'
+    throw failure
   }
   if (eventName === 'tool_call') {
     handlers.onToolCall(payload as unknown as AiToolCallEvent)

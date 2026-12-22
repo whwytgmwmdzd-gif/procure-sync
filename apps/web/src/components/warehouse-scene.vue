@@ -19,6 +19,8 @@ const props = defineProps<{
   stock: StockBalanceDto[]
   /** 与文字列表联动的选中项 */
   selectedId: string
+  /** 当前明暗主题，用于同步三维场景、标签和操作按钮 */
+  theme: 'light' | 'dark'
 }>()
 /** 将射线拾取结果交给页面统一处理。 */
 const emit = defineEmits<{ select: [id: string] }>()
@@ -38,6 +40,14 @@ let controls: OrbitControls | undefined
 let boxes: THREE.InstancedMesh | undefined
 /** 可重建的货架内容 */
 let content: THREE.Group | undefined
+/** 地面与网格单独保存，主题切换时无需重建整个场景。 */
+let floor: THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial> | undefined
+/** 网格颜色随深浅主题切换。 */
+let grid: THREE.GridHelper | undefined
+/** 环境光与方向光用于保持深色场景中的货架层次。 */
+let hemisphere: THREE.HemisphereLight | undefined
+/** 主方向光 */
+let directional: THREE.DirectionalLight | undefined
 /** 容器尺寸监听 */
 let resizeObserver: ResizeObserver | undefined
 /** 按需渲染避免静止页面持续占用 GPU */
@@ -79,8 +89,9 @@ function makeLabel(text: string): THREE.Sprite {
   const canvas = document.createElement('canvas')
   canvas.width = 512; canvas.height = 80
   const context = canvas.getContext('2d')!
-  context.fillStyle = '#092536'; context.fillRect(0, 0, 512, 80)
-  context.fillStyle = '#c3eee7'; context.font = '32px sans-serif'; context.textAlign = 'center'
+  const dark = props.theme === 'dark'
+  context.fillStyle = dark ? '#162a31' : '#f7fbfa'; context.fillRect(0, 0, 512, 80)
+  context.fillStyle = dark ? '#d3e5e3' : '#285661'; context.font = '32px sans-serif'; context.textAlign = 'center'
   context.fillText(text.slice(0, 22), 256, 52, 490)
   const texture = new THREE.CanvasTexture(canvas)
   texture.colorSpace = THREE.SRGBColorSpace
@@ -92,7 +103,7 @@ function makeLabel(text: string): THREE.Sprite {
 /** 通过实例颜色高亮当前项，保留预警语义。 */
 function paintSelection(): void {
   if (!boxes) return
-  visibleStock.forEach((item, index) => boxes?.setColorAt(index, new THREE.Color(item.id === props.selectedId ? '#e9f7ff' : item.lowStock ? '#ffb454' : '#54d8b8')))
+  visibleStock.forEach((item, index) => boxes?.setColorAt(index, new THREE.Color(item.id === props.selectedId ? (props.theme === 'dark' ? '#8ae4d2' : '#245c65') : item.lowStock ? '#e6a143' : '#4cbfa6')))
   if (boxes.instanceColor) boxes.instanceColor.needsUpdate = true
   invalidate()
 }
@@ -104,7 +115,7 @@ function rebuild(): void {
   visibleStock = props.stock.slice(0, 24)
   content = new THREE.Group()
   const geometry = new THREE.BoxGeometry(1, 1, 1)
-  const shelfMaterial = new THREE.MeshStandardMaterial({ color: '#2f5268', roughness: 0.65, metalness: 0.45 })
+  const shelfMaterial = new THREE.MeshStandardMaterial({ color: props.theme === 'dark' ? '#456169' : '#9bb2b2', roughness: 0.72, metalness: 0.18 })
   const boxMaterial = new THREE.MeshStandardMaterial({ roughness: 0.4, metalness: 0.15 })
   const racks = new THREE.InstancedMesh(geometry, shelfMaterial, Math.max(visibleStock.length * 7, 1))
   boxes = new THREE.InstancedMesh(geometry, boxMaterial, Math.max(visibleStock.length, 1))
@@ -131,6 +142,32 @@ function rebuild(): void {
   racks.instanceMatrix.needsUpdate = true; boxes.instanceMatrix.needsUpdate = true
   content.add(racks, boxes); scene.add(content)
   paintSelection()
+}
+
+/** 替换网格对象并释放旧材质，避免切换主题后残留显存。 */
+function replaceGrid(): void {
+  if (!scene) return
+  if (grid) {
+    scene.remove(grid)
+    grid.material.dispose()
+    grid.geometry.dispose()
+  }
+  const dark = props.theme === 'dark'
+  grid = new THREE.GridHelper(24, 24, dark ? '#41626a' : '#a8c1bd', dark ? '#29444b' : '#d4e2df')
+  scene.add(grid)
+}
+
+/** 同步场景底色、光照和货架材质，让首页图表与三维视图保持同一主题。 */
+function applySceneTheme(): void {
+  const dark = props.theme === 'dark'
+  floor?.material.color.set(dark ? '#12252b' : '#e4efec')
+  hemisphere?.color.set(dark ? '#9bc7d0' : '#ffffff')
+  hemisphere?.groundColor.set(dark ? '#15272c' : '#dbe8e5')
+  if (hemisphere) hemisphere.intensity = dark ? 2.2 : 3.4
+  directional?.color.set(dark ? '#bfe6df' : '#e3f5f0')
+  if (directional) directional.intensity = dark ? 2.5 : 3.2
+  replaceGrid()
+  invalidate()
 }
 
 /** 复位视角覆盖当前物料分布。 */
@@ -178,11 +215,12 @@ onMounted(() => {
     host.value.appendChild(renderer.domElement)
     scene = new THREE.Scene()
     camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120)
-    scene.add(new THREE.HemisphereLight('#d0fff0', '#17344d', 3))
-    const light = new THREE.DirectionalLight('#c5e6ff', 3); light.position.set(8, 14, 10); scene.add(light)
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(23, 0.15, 24), new THREE.MeshStandardMaterial({ color: '#102f42', roughness: 0.7, metalness: 0.2 }))
+    hemisphere = new THREE.HemisphereLight('#ffffff', '#dbe8e5', 3.4); scene.add(hemisphere)
+    directional = new THREE.DirectionalLight('#e3f5f0', 3.2); directional.position.set(8, 14, 10); scene.add(directional)
+    floor = new THREE.Mesh(new THREE.BoxGeometry(23, 0.15, 24), new THREE.MeshStandardMaterial({ color: '#e4efec', roughness: 0.82, metalness: 0.05 }))
     floor.position.y = -0.15; scene.add(floor)
-    scene.add(new THREE.GridHelper(24, 24, '#34687b', '#1b4256'))
+    replaceGrid()
+    applySceneTheme()
     controls = new OrbitControls(camera, renderer.domElement)
     controls.minDistance = 7; controls.maxDistance = 38; controls.maxPolarAngle = Math.PI / 2.1
     controls.addEventListener('change', invalidate)
@@ -196,6 +234,7 @@ onMounted(() => {
 })
 watch(() => props.stock, rebuild)
 watch(() => props.selectedId, paintSelection)
+watch(() => props.theme, () => { applySceneTheme(); rebuild() })
 onBeforeUnmount(() => {
   cancelAnimationFrame(frame); resizeObserver?.disconnect(); controls?.dispose()
   document.removeEventListener('visibilitychange', invalidate)
@@ -208,12 +247,17 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.warehouse { position: relative; height: 440px; min-width: 0; background: radial-gradient(ellipse at 50% 60%, #163d50, #081b2b 75%); border-radius: 14px; overflow: hidden; }
+.warehouse { position: relative; height: 100%; min-width: 0; min-height: 150px; background: radial-gradient(ellipse at 50% 62%, #f7fbfa, #e6f1ef 76%); border: 1px solid #dde8e5; border-radius: 11px; overflow: hidden; }
 .warehouse__canvas { width: 100%; height: 100%; touch-action: none; }
 .warehouse__tools { position: absolute; top: 14px; left: 14px; display: flex; gap: 8px; }
-button { background: #15364b; color: #c6e4ec; border: 1px solid #305065; padding: 7px 12px; border-radius: 6px; cursor: pointer; }
-button:focus-visible { outline: 2px solid #7fe4c8; }
-.warehouse__caption { position: absolute; bottom: 8px; left: 16px; color: #9ab9c8; font-size: 11px; line-height: 1.8; pointer-events: none; }
-.warehouse__fallback { position: absolute; inset: 30% 10%; color: #e4f4fc; text-align: center; }
-@media (max-width: 760px) { .warehouse { height: 330px; } }
+button { padding: 6px 10px; border: 1px solid #d8e4e1; border-radius: 7px; color: #48626a; background: rgba(255,255,255,.92); font-size: 10px; cursor: pointer; }
+button:hover { border-color: #a9cec6; color: #177d6e; }
+button:focus-visible { outline: 2px solid #50bda9; }
+.warehouse__caption { position: absolute; bottom: 8px; left: 14px; color: #72858a; font-size: 9px; line-height: 1.55; pointer-events: none; }
+.warehouse__fallback { position: absolute; inset: 30% 10%; color: #40565d; text-align: center; }
+:global(html[data-theme='dark'] .warehouse) { border-color: var(--ps-line); background: radial-gradient(ellipse at 50% 62%, #172b31, #0f1f24 76%); }
+:global(html[data-theme='dark'] .warehouse button) { border-color: var(--ps-line); color: var(--ps-text); background: color-mix(in srgb, var(--ps-surface) 92%, transparent); }
+:global(html[data-theme='dark'] .warehouse button:hover) { border-color: var(--ps-mint-strong); color: var(--ps-mint-strong); }
+:global(html[data-theme='dark'] .warehouse__caption) { color: var(--ps-muted); }
+:global(html[data-theme='dark'] .warehouse__fallback) { color: var(--ps-text); }
 </style>

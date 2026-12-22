@@ -14,7 +14,7 @@ export interface PurchaseRequestImportItem {
   materialId: string
   /** 申请数量 */
   quantity: number
-  /** 预计单价 */
+  /** 预估单价 */
   unitPrice: number
   /** 明细备注 */
   remark?: string
@@ -36,7 +36,7 @@ export function downloadPurchaseRequestTemplate(materials: MaterialRecord[]): vo
   const workbook = XLSX.utils.book_new()
 
   const detailSheet = XLSX.utils.aoa_to_sheet([
-    ['物料编码', '物料名称（参考）', '数量', '预计单价', '备注']
+    ['物料编码', '物料名称（参考）', '数量', '预估单价（选填）', '备注']
   ])
   detailSheet['!cols'] = [{ wch: 18 }, { wch: 26 }, { wch: 12 }, { wch: 14 }, { wch: 30 }]
   detailSheet['!autofilter'] = { ref: 'A1:E1' }
@@ -46,7 +46,7 @@ export function downloadPurchaseRequestTemplate(materials: MaterialRecord[]): vo
     ['填写说明'],
     ['1', '从“申请明细”工作表第 2 行开始填写，每行对应一条物料明细。'],
     ['2', '物料编码必填，必须与“物料管理”中的编码一致；物料名称仅作参考。'],
-    ['3', '数量必须大于 0；预计单价可不填，不填时按 0 计算。'],
+    ['3', '数量必须大于 0；预估单价仅用于申请预算，可不填，不填时按 0 计算。'],
     ['4', '一次最多导入 500 条明细，表头请勿修改。'],
     ['5', '如有同一物料的多个明细，可填写多行，导入后仍保留为多行。']
   ])
@@ -115,7 +115,8 @@ export async function parsePurchaseRequestImportFile(
     const rowNumber = index + 2
     const code = getRowText(row, ['物料编码', '编码'])
     const quantityText = getRowText(row, ['数量', '申请数量'])
-    const unitPriceText = getRowText(row, ['预计单价', '单价'])
+    // 同时兼容新模板“预估单价”和旧模板“预计单价”，避免历史文件无法导入。
+    const unitPriceText = getRowText(row, ['预估单价', '预计单价', '单价'])
     const remark = getRowText(row, ['备注'])
 
     if (!code && !quantityText && !unitPriceText && !remark) {
@@ -140,7 +141,7 @@ export async function parsePurchaseRequestImportFile(
 
     const unitPrice = unitPriceText ? parseNumber(unitPriceText) : 0
     if (unitPrice === null || unitPrice < 0) {
-      errors.push(`第 ${rowNumber} 行：预计单价不能小于 0`)
+      errors.push(`第 ${rowNumber} 行：预估单价不能小于 0`)
       return
     }
 
@@ -182,7 +183,7 @@ function normalizeHeader(header: string): string {
   return header
     .replace(/\s+/g, '')
     .replace(/[*＊]/g, '')
-    .replace(/[（(](必填|参考)[）)]/g, '')
+    .replace(/[（(](必填|参考|选填)[）)]/g, '')
     .trim()
 }
 

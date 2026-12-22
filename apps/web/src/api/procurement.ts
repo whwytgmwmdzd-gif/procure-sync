@@ -1,4 +1,10 @@
-import { get, post } from './request'
+import type {
+  MaterialOptionConfig,
+  RoleDto,
+  UserDto
+} from '@procure-sync/shared'
+
+import { del, get, post, put } from './request'
 
 /** 分页返回结构 */
 export interface PageData<T> {
@@ -24,6 +30,10 @@ export interface SupplierRecord {
   contactName?: string
   /** 联系电话 */
   contactPhone?: string
+  /** 邮箱 */
+  email?: string
+  /** 地址 */
+  address?: string
   /** 状态 */
   status: string
   /** 创建时间 */
@@ -168,14 +178,20 @@ export interface RfqRecord {
 export interface OrderItemRecord {
   /** 物料 ID */
   materialId: string
+  /** 物料编码快照 */
+  materialCode?: string
   /** 物料名称 */
   materialName?: string
+  /** 计量单位快照 */
+  unit?: string
   /** 数量 */
   quantity: number
   /** 单价 */
   unitPrice?: number
   /** 金额 */
   amount?: number
+  /** 明细备注 */
+  remark?: string
 }
 
 /** 采购订单记录 */
@@ -218,10 +234,44 @@ export interface StockMovementRecord {
   referenceNo?: string
   /** 备注 */
   remark?: string
+  /** 操作人 ID */
+  operatorId?: string
   /** 创建时间 */
   createdAt: string
   /** 物料 */
   material?: MaterialRecord
+}
+
+/** 物料库存汇总，合并当前结存、待入库与安全库存 */
+export interface InventorySummaryRecord {
+  /** 物料 ID */
+  materialId: string
+  /** 物料编码 */
+  code: string
+  /** 物料名称 */
+  name: string
+  /** 规格型号 */
+  spec?: string
+  /** 计量单位 */
+  unit: string
+  /** 物料状态 */
+  status: string
+  /** 当前库存结存 */
+  balance: number
+  /** 已确认但尚未入库的采购数量 */
+  pendingInbound: number
+  /** 当前库存加上待入库后的预计结存 */
+  projectedBalance: number
+  /** 安全库存，未配置时为空 */
+  safetyStock: number | null
+  /** 当前库存是否低于安全库存 */
+  belowSafety: boolean
+  /** 当前库存相对安全库存的缺口 */
+  shortage: number
+  /** 计入待入库后是否仍低于安全库存 */
+  projectedBelowSafety: boolean
+  /** 计入待入库后建议补充的采购数量 */
+  suggestedPurchase: number
 }
 
 /** 采购发票记录 */
@@ -266,6 +316,8 @@ export interface PaymentRecord {
   status: string
   /** 付款时间 */
   paidAt?: string
+  /** 付款备注 */
+  remark?: string
   /** 创建时间 */
   createdAt: string
   /** 关联发票 */
@@ -278,7 +330,12 @@ export const supplierApi = {
   list: (keyword?: string) =>
     get<PageData<SupplierRecord>>('/suppliers', keyword ? { keyword } : undefined),
   /** 创建供应商 */
-  create: (data: Record<string, unknown>) => post<SupplierRecord>('/suppliers', data)
+  create: (data: Record<string, unknown>) => post<SupplierRecord>('/suppliers', data),
+  /** 修改供应商 */
+  update: (id: string, data: Record<string, unknown>) =>
+    put<SupplierRecord>(`/suppliers/${id}`, data),
+  /** 删除未被业务引用的供应商 */
+  remove: (id: string) => del<{ success: boolean }>(`/suppliers/${id}`)
 }
 
 /** 物料接口 */
@@ -286,8 +343,18 @@ export const materialApi = {
   /** 查询物料列表 */
   list: (keyword?: string) =>
     get<PageData<MaterialRecord>>('/materials', keyword ? { keyword } : undefined),
+  /** 查询新建物料表单的下拉预设 */
+  getOptions: () => get<MaterialOptionConfig>('/materials/options'),
+  /** 管理员更新新建物料表单的下拉预设 */
+  updateOptions: (data: MaterialOptionConfig) =>
+    put<MaterialOptionConfig>('/materials/options', data),
   /** 创建物料 */
-  create: (data: Record<string, unknown>) => post<MaterialRecord>('/materials', data)
+  create: (data: Record<string, unknown>) => post<MaterialRecord>('/materials', data),
+  /** 修改物料 */
+  update: (id: string, data: Record<string, unknown>) =>
+    put<MaterialRecord>(`/materials/${id}`, data),
+  /** 删除未被业务引用的物料 */
+  remove: (id: string) => del<{ success: boolean }>(`/materials/${id}`)
 }
 
 /** 采购申请接口 */
@@ -296,6 +363,9 @@ export const purchaseRequestApi = {
   list: () => get<PageData<PurchaseRequestRecord>>('/purchase-requests'),
   /** 创建申请 */
   create: (data: Record<string, unknown>) => post<PurchaseRequestRecord>('/purchase-requests', data),
+  /** 修改草稿或待审批的申请 */
+  update: (id: string, data: Record<string, unknown>) =>
+    put<PurchaseRequestRecord>(`/purchase-requests/${id}`, data),
   /** 提交申请 */
   submit: (id: string) => post<PurchaseRequestRecord>(`/purchase-requests/${id}/submit`),
   /** 审批通过 */
@@ -303,7 +373,9 @@ export const purchaseRequestApi = {
   /** 驳回申请 */
   reject: (id: string, comment: string) => post<PurchaseRequestRecord>(`/purchase-requests/${id}/reject`, { comment }),
   /** 修改被驳回的申请后直接重新提交 */
-  resubmit: (id: string, data: Record<string, unknown>) => post<PurchaseRequestRecord>(`/purchase-requests/${id}/resubmit`, data)
+  resubmit: (id: string, data: Record<string, unknown>) => post<PurchaseRequestRecord>(`/purchase-requests/${id}/resubmit`, data),
+  /** 删除草稿或被驳回的申请 */
+  remove: (id: string) => del<{ success: boolean }>(`/purchase-requests/${id}`)
 }
 
 /** 询价单接口 */
@@ -312,6 +384,10 @@ export const rfqApi = {
   list: () => get<PageData<RfqRecord>>('/rfqs'),
   /** 创建询价单 */
   create: (data: Record<string, unknown>) => post<RfqRecord>('/rfqs', data),
+  /** 修改草稿询价单 */
+  update: (id: string, data: Record<string, unknown>) => put<RfqRecord>(`/rfqs/${id}`, data),
+  /** 删除草稿询价单 */
+  remove: (id: string) => del<{ success: boolean }>(`/rfqs/${id}`),
   /** 发送询价单 */
   send: (id: string) => post<RfqRecord>(`/rfqs/${id}/send`),
   /** 关闭询价单 */
@@ -325,6 +401,11 @@ export const quotationApi = {
     get<PageData<QuotationRecord>>('/quotations', rfqId ? { rfqId } : undefined),
   /** 创建报价 */
   create: (data: Record<string, unknown>) => post<QuotationRecord>('/quotations', data),
+  /** 修改未处理的报价 */
+  update: (id: string, data: Record<string, unknown>) =>
+    put<QuotationRecord>(`/quotations/${id}`, data),
+  /** 删除未生成订单的报价 */
+  remove: (id: string) => del<{ success: boolean }>(`/quotations/${id}`),
   /** 选中报价 */
   select: (id: string) => post<QuotationRecord>(`/quotations/${id}/select`),
   /** 淘汰报价 */
@@ -341,16 +422,28 @@ export const orderApi = {
   /** 确认订单 */
   confirm: (id: string) => post<OrderRecord>(`/orders/${id}/confirm`),
   /** 采购入库 */
-  receive: (id: string) => post<OrderRecord>(`/orders/${id}/receive`)
+  receive: (id: string) => post<OrderRecord>(`/orders/${id}/receive`),
+  /** 修改草稿订单 */
+  update: (id: string, data: Record<string, unknown>) => put<OrderRecord>(`/orders/${id}`, data),
+  /** 删除草稿订单 */
+  remove: (id: string) => del<{ success: boolean }>(`/orders/${id}`)
 }
 
 /** 库存接口 */
 export const inventoryApi = {
   /** 查询库存流水 */
   movements: () => get<PageData<StockMovementRecord>>('/inventory/movements'),
+  /** 查询物料当前结存、待入库与补库建议 */
+  summary: (keyword?: string) =>
+    get<PageData<InventorySummaryRecord>>('/inventory/summary', keyword ? { keyword } : undefined),
   /** 创建库存流水 */
   create: (data: Record<string, unknown>) =>
-    post<StockMovementRecord>('/inventory/movements', data)
+    post<StockMovementRecord>('/inventory/movements', data),
+  /** 修改库存流水 */
+  update: (id: string, data: Record<string, unknown>) =>
+    put<StockMovementRecord>(`/inventory/movements/${id}`, data),
+  /** 删除库存流水 */
+  remove: (id: string) => del<{ success: boolean }>(`/inventory/movements/${id}`)
 }
 
 /** 采购发票接口 */
@@ -358,7 +451,12 @@ export const invoiceApi = {
   /** 查询发票列表 */
   list: () => get<PageData<InvoiceRecord>>('/invoices'),
   /** 登记发票 */
-  create: (data: Record<string, unknown>) => post<InvoiceRecord>('/invoices', data)
+  create: (data: Record<string, unknown>) => post<InvoiceRecord>('/invoices', data),
+  /** 修改尚未付款的发票 */
+  update: (id: string, data: Record<string, unknown>) =>
+    put<InvoiceRecord>(`/invoices/${id}`, data),
+  /** 删除尚未付款的发票 */
+  remove: (id: string) => del<{ success: boolean }>(`/invoices/${id}`)
 }
 
 /** 付款接口 */
@@ -366,7 +464,68 @@ export const paymentApi = {
   /** 查询付款列表 */
   list: () => get<PageData<PaymentRecord>>('/payments'),
   /** 登记付款 */
-  create: (data: Record<string, unknown>) => post<PaymentRecord>('/payments', data)
+  create: (data: Record<string, unknown>) => post<PaymentRecord>('/payments', data),
+  /** 修改付款记录 */
+  update: (id: string, data: Record<string, unknown>) =>
+    put<PaymentRecord>(`/payments/${id}`, data),
+  /** 删除付款记录 */
+  remove: (id: string) => del<{ success: boolean }>(`/payments/${id}`)
+}
+
+/** 按钮权限目录中的单个权限 */
+export interface PermissionDefinition {
+  /** 权限编码 */
+  code: string
+  /** 展示名称 */
+  label: string
+  /** 权限用途说明 */
+  description: string
+}
+
+/** 权限目录分组 */
+export interface PermissionGroup {
+  /** 分组编码 */
+  key: string
+  /** 分组名称 */
+  label: string
+  /** 分组内权限 */
+  permissions: PermissionDefinition[]
+}
+
+/** 角色管理使用的返回结构 */
+export interface RoleRecord extends RoleDto {
+  /** 当前角色下的人员数量 */
+  userCount?: number
+}
+
+/** 人员接口 */
+export const userApi = {
+  /** 查询人员列表 */
+  list: (keyword?: string) =>
+    get<PageData<UserDto>>('/users', keyword ? { keyword } : undefined),
+  /** 创建人员 */
+  create: (data: Record<string, unknown>) => post<UserDto>('/users', data),
+  /** 修改人员、角色或状态 */
+  update: (id: string, data: Record<string, unknown>) => put<UserDto>(`/users/${id}`, data),
+  /** 删除人员 */
+  remove: (id: string) => del<{ success: boolean }>(`/users/${id}`)
+}
+
+/** 角色与按钮权限接口 */
+export const roleApi = {
+  /** 查询角色列表 */
+  list: () => get<RoleRecord[]>('/roles'),
+  /** 查询完整权限目录 */
+  catalog: () => get<PermissionGroup[]>('/roles/permissions/catalog'),
+  /** 新建角色 */
+  create: (data: Record<string, unknown>) => post<RoleRecord>('/roles', data),
+  /** 修改角色名称与说明 */
+  update: (id: string, data: Record<string, unknown>) => put<RoleRecord>(`/roles/${id}`, data),
+  /** 保存角色按钮权限 */
+  updatePermissions: (id: string, permissions: string[]) =>
+    put<RoleRecord>(`/roles/${id}/permissions`, { permissions }),
+  /** 删除未使用的自定义角色 */
+  remove: (id: string) => del<{ success: boolean }>(`/roles/${id}`)
 }
 
 /** 审批记录 */

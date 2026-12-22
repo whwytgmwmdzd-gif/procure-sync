@@ -54,6 +54,27 @@
         </el-button>
       </el-form>
 
+      <a
+        class="login__ai"
+        href="http://110.42.61.139:5678"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="打开 n8n 查看采购助手工作流"
+      >
+        <span class="login__ai-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24">
+            <path d="M5 6.5h11a2.5 2.5 0 0 1 2.5 2.5v5a2.5 2.5 0 0 1-2.5 2.5h-6l-4 2.7.7-2.7H5A2.5 2.5 0 0 1 2.5 14V9A2.5 2.5 0 0 1 5 6.5Z" />
+            <path d="M7.2 11h6.4M7.2 13.6h4" />
+            <path class="login__ai-spark" d="m19.1 3 .5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4-1.4-.5 1.4-.5.5-1.4Z" />
+          </svg>
+        </span>
+        <span>
+          <strong>n8n 工作流</strong>
+          <small>查看采购助手演示与执行记录</small>
+        </span>
+        <el-icon aria-hidden="true"><Right /></el-icon>
+      </a>
+
           <p class="login__footer"><el-icon aria-hidden="true"><InfoFilled /></el-icon>如需开通账号，请联系管理员。</p>
         </div>
       </section>
@@ -88,8 +109,8 @@ const rules: FormRules<LoginRequestDto> = {
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
 }
 
-/** 提交登录并保存会话 */
-async function handleSubmit(): Promise<void> {
+/** 登录并跳转到指定页面。 */
+async function loginTo(): Promise<void> {
   if (!formRef.value) {
     return
   }
@@ -113,6 +134,11 @@ async function handleSubmit(): Promise<void> {
   } finally {
     loading.value = false
   }
+}
+
+/** 业务系统登录入口。 */
+async function handleSubmit(): Promise<void> {
+  await loginTo()
 }
 </script>
 
@@ -167,14 +193,46 @@ async function handleSubmit(): Promise<void> {
 .login__subtitle { margin: 10px 0 32px; color: #586b7c; font-size: 14px; }
 .login :deep(.el-form-item) { margin-bottom: 24px; }
 .login :deep(.el-form-item__label) { color: #2c4255; font-weight: 600; }
-.login :deep(.el-input__wrapper) { min-height: 46px; border-radius: 8px; }
+.login :deep(.el-input__wrapper) { min-height: 46px; border-radius: 9px; background-color: #fbfcfd; }
+.login :deep(.el-input__wrapper.is-focus) { background-color: #fff; box-shadow: 0 0 0 1px #2455a5 inset, 0 0 0 3px #2455a521; }
 .login__submit {
-  width: 100%; height: 46px; border-radius: 8px; font-weight: 600;
-  --el-button-bg-color: #2455a5; --el-button-border-color: #2455a5;
-  --el-button-hover-bg-color: #1c468e; --el-button-hover-border-color: #1c468e;
+    width: 100%; height: 46px;
+    box-shadow: 0 10px 22px -12px var(--ps-button-primary-shadow);
+  transition: box-shadow .18s ease, transform .18s ease;
 }
+  .login__submit:hover { box-shadow: 0 14px 26px -12px var(--ps-button-primary-shadow); }
 .login__arrow { margin-left: 8px; }
+.login__ai {
+  display: flex; width: 100%; align-items: center; gap: 11px; margin-top: 12px; padding: 10px 12px;
+  border: 1px solid #d8e3e8; border-radius: 9px; background: #f8fbfa; color: #405566; text-align: left;
+  text-decoration: none;
+  cursor: pointer; transition: border-color .18s ease, background-color .18s ease, transform .18s ease;
+}
+.login__ai:hover { border-color: #83bfb4; background: #f2faf8; }
+.login__ai-mark { display: grid; width: 34px; height: 34px; flex: none; place-items: center; border-radius: 9px; background: #e4f5f0; color: #278878; }
+.login__ai-mark svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.45; stroke-linecap: round; stroke-linejoin: round; }
+.login__ai-mark .login__ai-spark { fill: #d98b2b; stroke: none; }
+.login__ai > span:nth-child(2) { display: flex; min-width: 0; flex: 1; flex-direction: column; }
+.login__ai strong { color: #26465a; font-size: 13px; }
+.login__ai small { color: #718392; font-size: 11px; }
+.login__ai > .el-icon { color: #7493a5; }
 .login__footer { gap: 7px; margin: 26px 0 0; padding-top: 20px; border-top: 1px solid #e1e8ee; color: #607587; font-size: 13px; }
+:global(html[data-theme='dark'] .login) {
+  background: radial-gradient(ellipse at 10% 18%, #173039, transparent 58%), var(--ps-canvas);
+}
+:global(html[data-theme='dark'] .login__shell) { border-color: var(--ps-line); background: var(--ps-surface); box-shadow: var(--ps-shadow-lg); }
+:global(html[data-theme='dark'] .login__panel) { background: var(--ps-surface); }
+:global(html[data-theme='dark'] .login h1) { color: var(--ps-ink); }
+:global(html[data-theme='dark'] .login__subtitle),
+:global(html[data-theme='dark'] .login__footer) { color: var(--ps-muted); }
+:global(html[data-theme='dark'] .login__footer) { border-top-color: var(--ps-line); }
+:global(html[data-theme='dark'] .login__ai) { border-color: var(--ps-line); background: var(--ps-surface-soft); color: var(--ps-text); }
+:global(html[data-theme='dark'] .login__ai:hover) { border-color: var(--ps-mint-strong); background: var(--ps-surface-muted); }
+:global(html[data-theme='dark'] .login__ai-mark) { background: var(--ps-mint-soft); color: var(--ps-mint-strong); }
+:global(html[data-theme='dark'] .login__ai strong) { color: var(--ps-ink); }
+:global(html[data-theme='dark'] .login__ai small),
+:global(html[data-theme='dark'] .login__ai > .el-icon) { color: var(--ps-muted); }
+:global(html[data-theme='dark'] .login .el-form-item__label) { color: var(--ps-text); }
 @media (max-width: 760px) {
   .login { padding: 16px; }
   .login__shell { max-width: 440px; grid-template-columns: minmax(0, 1fr); border-radius: 17px; }
