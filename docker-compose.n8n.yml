@@ -15,6 +15,9 @@ services:
       AI_LLM_BASE_URL: ${N8N_AI_LLM_BASE_URL:-http://host.docker.internal:3425/v1}
       AI_LLM_API_KEY: ${AI_LLM_API_KEY:-}
       AI_LLM_MODEL: ${AI_LLM_MODEL:-gpt-4o-mini}
+      AI_LLM_PROVIDER: ${AI_LLM_PROVIDER:-openai_compat}
+      # 聊天编排固定由 Python/LangGraph 承担，n8n 只负责审批通知。
+      AI_AGENT_BACKEND: ${AI_AGENT_BACKEND:-python}
       AI_EMBEDDING_BASE_URL: ${N8N_AI_EMBEDDING_BASE_URL:-http://host.docker.internal:11434/v1}
       AI_EMBEDDING_API_KEY: ${AI_EMBEDDING_API_KEY:-}
       AI_EMBEDDING_MODEL: ${AI_EMBEDDING_MODEL:-}
@@ -28,9 +31,19 @@ services:
       AI_MAX_UPLOAD_BYTES: ${AI_MAX_UPLOAD_BYTES:-10485760}
       AI_API_BASE_URL: http://host.docker.internal:${API_PORT:-3000}/api
       AI_AGENT_MAX_TOOL_CALLS: ${AI_AGENT_MAX_TOOL_CALLS:-5}
+      AI_AGENT_MAX_MODEL_CALLS: ${AI_AGENT_MAX_MODEL_CALLS:-8}
+      AI_AGENT_MAX_STEPS: ${AI_AGENT_MAX_STEPS:-12}
+      AI_CHAT_MAX_MESSAGES: ${AI_CHAT_MAX_MESSAGES:-16}
+      AI_CHAT_MAX_CHARS: ${AI_CHAT_MAX_CHARS:-12000}
+      AI_CHAT_SUMMARY_MAX_CHARS: ${AI_CHAT_SUMMARY_MAX_CHARS:-600}
+      AI_CHAT_SUMMARY_TIMEOUT_SECONDS: ${AI_CHAT_SUMMARY_TIMEOUT_SECONDS:-6}
       AI_AGENT_TIMEOUT_SECONDS: ${AI_AGENT_TIMEOUT_SECONDS:-30}
       AI_TOOL_TIMEOUT_SECONDS: ${AI_TOOL_TIMEOUT_SECONDS:-8}
+      AI_HANDOFF_AMOUNT_THRESHOLD: ${AI_HANDOFF_AMOUNT_THRESHOLD:-50000}
       AI_CONFIRM_TTL_SECONDS: ${AI_CONFIRM_TTL_SECONDS:-300}
+      AI_WRITE_DRAFT_TTL_SECONDS: ${AI_WRITE_DRAFT_TTL_SECONDS:-3600}
+      # n8n 与专用 AI 必须共享同一个桥接密钥，写草稿工具才能通过鉴权。
+      AI_N8N_BRIDGE_TOKEN: ${AI_N8N_BRIDGE_TOKEN:-}
     extra_hosts:
       - host.docker.internal:host-gateway
     ports:
@@ -60,6 +73,10 @@ services:
       PROCURE_USERNAME: ${N8N_PROCURE_USERNAME:-${ADMIN_USERNAME:-admin}}
       PROCURE_PASSWORD: ${N8N_PROCURE_PASSWORD:-${ADMIN_PASSWORD:-}}
       N8N_BRIDGE_SECRET: ${AI_N8N_BRIDGE_TOKEN:-}
+      # 审批待办通知接收地址；为空时通知工作流跳过发送，不影响其它服务。
+      N8N_NOTIFY_WEBHOOK_URL: ${N8N_NOTIFY_WEBHOOK_URL:-}
+      # 通知格式：generic 通用 JSON，wecom / dingtalk 使用群机器人文本格式。
+      N8N_NOTIFY_CHANNEL: ${N8N_NOTIFY_CHANNEL:-generic}
     extra_hosts:
       - host.docker.internal:host-gateway
     ports:

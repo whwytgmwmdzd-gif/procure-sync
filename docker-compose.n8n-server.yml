@@ -28,14 +28,23 @@ services:
       PROCURE_USERNAME: ${N8N_PROCURE_USERNAME:-${ADMIN_USERNAME:-admin}}
       PROCURE_PASSWORD: ${N8N_PROCURE_PASSWORD:-}
       N8N_BRIDGE_SECRET: ${AI_N8N_BRIDGE_TOKEN:-}
+      # 审批待办通知接收地址；为空时通知工作流跳过发送，不影响其它服务。
+      N8N_NOTIFY_WEBHOOK_URL: ${N8N_NOTIFY_WEBHOOK_URL:-}
+      # 通知格式：generic 通用 JSON，wecom / dingtalk 使用群机器人文本格式。
+      N8N_NOTIFY_CHANNEL: ${N8N_NOTIFY_CHANNEL:-generic}
       AI_KB_TOP_K: ${AI_KB_TOP_K:-3}
-      AI_KB_MIN_SIMILARITY: ${AI_KB_MIN_SIMILARITY:-0.45}
+      # 服务器未配置真实向量模型时使用哈希向量，阈值过高会让检索结果全部被过滤。
+      AI_KB_MIN_SIMILARITY: ${AI_KB_MIN_SIMILARITY:-0.30}
     extra_hosts:
       # Linux 上显式映射宿主机网关，保证 n8n 可以访问主 Compose 暴露的端口。
       - host.docker.internal:host-gateway
     ports:
       # 默认允许公网访问，可通过 N8N_BIND_ADDRESS 收紧到 127.0.0.1。
       - '${N8N_BIND_ADDRESS:-0.0.0.0}:${N8N_PORT:-5678}:5678'
+    networks:
+      # 同时加入主 Compose 网络，让主 AI 能通过容器名直接访问 Webhook。
+      - default
+      - procure_main
     volumes:
       # 保留 n8n 账号、加密密钥和工作流数据；不要使用 down -v 清理。
       - n8n_data:/home/node/.n8n
@@ -43,3 +52,8 @@ services:
 
 volumes:
   n8n_data:
+
+networks:
+  procure_main:
+    external: true
+    name: procure-sync_default

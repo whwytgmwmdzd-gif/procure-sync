@@ -1,0 +1,507 @@
+{
+  "id": "procure-approval-notify",
+  "name": "采购审批待办通知",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1000,
+        0
+      ],
+      "id": "notify-schedule",
+      "name": "定时检查待审批"
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -1000,
+        160
+      ],
+      "id": "notify-manual",
+      "name": "手动执行通知检查"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "notify-url-set",
+              "leftValue": "={{ $env.N8N_NOTIFY_WEBHOOK_URL }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        -800,
+        0
+      ],
+      "id": "notify-channel-check",
+      "name": "通知渠道已配置"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        -600,
+        160
+      ],
+      "id": "notify-channel-missing",
+      "name": "未配置通知渠道，跳过"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.PROCURE_API_BASE_URL + '/auth/login' }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ username: $env.PROCURE_USERNAME, password: $env.PROCURE_PASSWORD }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -600,
+        0
+      ],
+      "id": "notify-login",
+      "name": "登录采购系统"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.PROCURE_API_BASE_URL + '/approvals/pending' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $('登录采购系统').first().json.accessToken }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -400,
+        0
+      ],
+      "id": "notify-fetch",
+      "name": "查询待审批",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 保留待审批明细并提取 UUID，后续用 AI 服务做持久化去重。\nconst response = $input.first().json || {};\nconst items = Array.isArray(response.items)\n  ? response.items\n  : Array.isArray(response.data)\n    ? response.data\n    : [];\nconst ids = items.map((item) => String(item?.id || '')).filter(Boolean);\nreturn [{ json: { items, ids } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -200,
+        0
+      ],
+      "id": "notify-extract",
+      "name": "提取待审批ID"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.PROCURE_AI_BASE_URL + '/api/ai/notifications/approvals/filter' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Token",
+              "value": "={{ $env.N8N_BRIDGE_SECRET }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ids: $json.ids }) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        0,
+        0
+      ],
+      "id": "notify-filter",
+      "name": "查询已通知",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        0,
+        160
+      ],
+      "id": "notify-filter-failed",
+      "name": "去重服务不可用，跳过"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 只通知本轮尚未通知过的申请，并按通知渠道生成请求体。\nconst allItems = $('提取待审批ID').first().json.items || [];\nconst newIds = new Set(($input.first().json.new_ids || []).map(String));\nconst fresh = allItems.filter((item) => newIds.has(String(item.id)));\nconst formatMoney = (value) => {\n  const num = Number(value ?? 0);\n  return Number.isFinite(num) ? num.toFixed(2) : '0.00';\n};\nconst lines = fresh.map((item, index) => {\n  const applicant = item.applicant?.displayName || '未知申请人';\n  const submitted = item.submittedAt\n    ? new Date(item.submittedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })\n    : '未记录';\n  return `${index + 1}. ${item.requestNo || item.id} ${item.title || ''}｜申请人：${applicant}｜金额：¥${formatMoney(item.totalAmount)}｜提交：${submitted}`;\n});\nconst header = `有 ${fresh.length} 条新的采购申请待审批：`;\nconst text = `${header}\\n${lines.join('\\n')}`;\nconst markdown = `### 采购审批待办\\n\\n${header}\\n\\n${lines.map((line) => `- ${line.slice(3)}`).join('\\n')}`;\nconst channel = String($env.N8N_NOTIFY_CHANNEL || 'generic').toLowerCase();\nlet body;\nif (channel === 'wecom' || channel === 'dingtalk') {\n  // 企业微信群机器人与钉钉群机器人都使用 msgtype=text 的文本消息格式。\n  body = { msgtype: 'text', text: { content: text.slice(0, 1800) } };\n} else {\n  // 通用 Webhook 同时提供纯文本、Markdown 和结构化明细，便于接收端自行渲染。\n  body = {\n    text,\n    markdown,\n    count: fresh.length,\n    items: fresh.map((item) => ({\n      id: item.id,\n      requestNo: item.requestNo,\n      title: item.title,\n      applicant: item.applicant?.displayName || '',\n      totalAmount: formatMoney(item.totalAmount),\n      submittedAt: item.submittedAt || null\n    }))\n  };\n}\nconst requestNos = Object.fromEntries(\n  fresh.map((item) => [String(item.id), String(item.requestNo || '')])\n);\nreturn [{ json: { count: fresh.length, ids: fresh.map((item) => String(item.id)), requestNos, text, markdown, body } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        0
+      ],
+      "id": "notify-summarize",
+      "name": "整理待审批摘要"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "notify-has-new",
+              "leftValue": "={{ $json.count > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        400,
+        0
+      ],
+      "id": "notify-has-items",
+      "name": "有新待审批"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        600,
+        160
+      ],
+      "id": "notify-none",
+      "name": "无新待审批"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_NOTIFY_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        600,
+        0
+      ],
+      "id": "notify-send",
+      "name": "发送通知",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        800,
+        160
+      ],
+      "id": "notify-send-failed",
+      "name": "发送失败，下轮重试"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.PROCURE_AI_BASE_URL + '/api/ai/notifications/approvals/record' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Token",
+              "value": "={{ $env.N8N_BRIDGE_SECRET }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ids: $('整理待审批摘要').first().json.ids, request_nos: $('整理待审批摘要').first().json.requestNos }) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        800,
+        0
+      ],
+      "id": "notify-record",
+      "name": "登记已通知",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        0
+      ],
+      "id": "notify-done",
+      "name": "通知完成"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        160
+      ],
+      "id": "notify-record-failed",
+      "name": "登记失败，下轮可能重复"
+    }
+  ],
+  "connections": {
+    "定时检查待审批": {
+      "main": [
+        [
+          {
+            "node": "通知渠道已配置",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "手动执行通知检查": {
+      "main": [
+        [
+          {
+            "node": "通知渠道已配置",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "通知渠道已配置": {
+      "main": [
+        [
+          {
+            "node": "登录采购系统",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "未配置通知渠道，跳过",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "登录采购系统": {
+      "main": [
+        [
+          {
+            "node": "查询待审批",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查询待审批": {
+      "main": [
+        [
+          {
+            "node": "提取待审批ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "提取待审批ID": {
+      "main": [
+        [
+          {
+            "node": "查询已通知",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查询已通知": {
+      "main": [
+        [
+          {
+            "node": "整理待审批摘要",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "去重服务不可用，跳过",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "整理待审批摘要": {
+      "main": [
+        [
+          {
+            "node": "有新待审批",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "有新待审批": {
+      "main": [
+        [
+          {
+            "node": "发送通知",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "无新待审批",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "发送通知": {
+      "main": [
+        [
+          {
+            "node": "登记已通知",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "发送失败，下轮重试",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "登记已通知": {
+      "main": [
+        [
+          {
+            "node": "通知完成",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "登记失败，下轮可能重复",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}
