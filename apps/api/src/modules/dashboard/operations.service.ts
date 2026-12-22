@@ -2,7 +2,7 @@ import { ForbiddenException, Injectable } from '@nestjs/common'
 import { Prisma } from '@prisma/client'
 import type { OperationsDto, StockBalanceDto } from '@procure-sync/shared'
 
-import { canReview, type AuthUser } from '../../common/auth/auth-user'
+import { canPermission, type AuthUser } from '../../common/auth/auth-user'
 import { PrismaService } from '../../prisma/prisma.service'
 
 /** 经营聚合在数据库完成，避免加载全部历史单据。 */
@@ -11,9 +11,11 @@ export class OperationsService {
   /** 所有图表复用连接池及同一读取快照。 */
   constructor(private readonly prisma: PrismaService) {}
 
-  /** 导出与页面沿用管理员和审批员权限。 */
+  /** 首页经营概览对所有拥有工作台查看权限的登录用户只读开放。 */
   private authorize(user: AuthUser): void {
-    if (!canReview(user)) throw new ForbiddenException('当前账号没有经营数据查看权限')
+    if (!canPermission(user, 'dashboard:view')) {
+      throw new ForbiddenException('当前账号没有经营数据查看权限')
+    }
   }
 
   /** 左连接使尚无流水的启用物料也参与安全库存检查。 */

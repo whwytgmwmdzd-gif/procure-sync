@@ -19,8 +19,23 @@ model Role {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
   users       User[]
+  permissions RolePermission[]
 
   @@map("roles")
+}
+
+/// 角色与按钮级权限的对应关系
+model RolePermission {
+  /// 所属角色 ID
+  roleId     String @map("role_id") @db.Uuid
+  /// 按钮或页面权限编码，如 suppliers:edit
+  permission String
+  /// 删除角色时同步删除权限映射
+  role       Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permission])
+  @@index([permission])
+  @@map("role_permissions")
 }
 
 /// 用户
@@ -103,6 +118,8 @@ model PurchaseRequest {
   department     String?
   reason         String?
   status         String                @default("draft")
+  /// AI 建单意图的幂等键，重试时复用，避免重复创建
+  idempotencyKey String?               @unique @map("idempotency_key")
   totalAmount    Decimal               @default(0) @map("total_amount") @db.Decimal(18, 2)
   submittedAt    DateTime?             @map("submitted_at")
   createdAt      DateTime              @default(now()) @map("created_at")
@@ -272,4 +289,21 @@ model Payment {
 
   @@index([invoiceId])
   @@map("payments")
+}
+
+/// 业务表单下拉选项预设，仅管理员可维护
+model DropdownOption {
+  id        String   @id @default(uuid()) @db.Uuid
+  /// 字段标识，如 material.spec、material.unit、material.category
+  field     String
+  /// 选项文本，同一字段内不允许重复
+  value     String
+  /// 同一字段内的展示顺序，数值越小越靠前
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([field, value])
+  @@index([field, sortOrder])
+  @@map("dropdown_options")
 }

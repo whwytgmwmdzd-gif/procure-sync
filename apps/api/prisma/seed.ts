@@ -1,6 +1,11 @@
 import { PrismaClient } from '@prisma/client'
 import bcrypt from 'bcryptjs'
 
+import {
+  DEFAULT_APPROVER_PERMISSIONS,
+  DEFAULT_USER_PERMISSIONS
+} from '../src/common/auth/permissions'
+
 /** Prisma 客户端实例，用于写入初始化数据 */
 const prisma = new PrismaClient()
 
@@ -29,6 +34,20 @@ async function main(): Promise<void> {
     update: { name: '系统管理员', description: '拥有系统全部管理权限' },
     create: { code: 'admin', name: '系统管理员', description: '拥有系统全部管理权限' }
   })
+  const userRole = await prisma.role.upsert({
+    where: { code: 'user' },
+    update: {},
+    create: { code: 'user', name: '普通员工', description: '提交本人采购申请并查看业务进度' }
+  })
+  // 仅在尚无权限映射时填充默认值，避免覆盖管理员在角色页面主动取消的权限。
+  if (!(await prisma.rolePermission.count({ where: { roleId: userRole.id } }))) {
+    await prisma.rolePermission.createMany({
+      data: DEFAULT_USER_PERMISSIONS.map((permission) => ({
+        roleId: userRole.id,
+        permission
+      }))
+    })
+  }
 
   const existingUser = await prisma.user.findUnique({ where: { username: adminUsername } })
 
@@ -56,9 +75,17 @@ async function main(): Promise<void> {
     if (!approverPassword) throw new Error('配置审批员账号时必须同时配置 APPROVER_PASSWORD')
     const approverRole = await prisma.role.upsert({
       where: { code: 'approver' },
-      update: { name: '采购审批员', description: '审批采购申请' },
-      create: { code: 'approver', name: '采购审批员', description: '审批采购申请' }
+      update: { name: '采购主管', description: '负责采购审批与全流程业务管理，不含系统配置' },
+      create: { code: 'approver', name: '采购主管', description: '负责采购审批与全流程业务管理，不含系统配置' }
     })
+    if (!(await prisma.rolePermission.count({ where: { roleId: approverRole.id } }))) {
+      await prisma.rolePermission.createMany({
+        data: DEFAULT_APPROVER_PERMISSIONS.map((permission) => ({
+          roleId: approverRole.id,
+          permission
+        }))
+      })
+    }
     const existingApprover = await prisma.user.findUnique({ where: { username: approverUsername } })
     if (existingApprover) {
       await prisma.user.update({ where: { id: existingApprover.id }, data: { displayName: approverDisplayName, roleId: approverRole.id, status: 'enabled' } })

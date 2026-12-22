@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client'
 
 import { createDocumentNo } from '../../common/utils/document-number'
 import { PrismaService } from '../../prisma/prisma.service'
-import type { CreateQuotationDto } from './dto/create-quotation.dto'
+import type { CreateQuotationDto, UpdateQuotationDto } from './dto/create-quotation.dto'
 
 /** 供应商报价服务：录入报价并支持比价选中 */
 @Injectable()
@@ -21,7 +21,11 @@ export class QuotationsService {
     const [items, total] = await Promise.all([
       this.prisma.quotation.findMany({
         where,
-        include: { rfq: true, supplier: true, purchaseOrder: { select: { id: true } } },
+        include: {
+          rfq: true,
+          supplier: true,
+          purchaseOrder: { select: { id: true, orderNo: true } }
+        },
         orderBy: { totalAmount: 'asc' },
         take: 100
       }),
@@ -55,6 +59,58 @@ export class QuotationsService {
   }
 
   /**
+   * 修改尚未选中或淘汰的供应商报价
+   * @param id 报价 ID
+   * @param dto 金额、有效期与备注
+   * @returns 更新后的报价
+   */
+  async update(id: string, dto: UpdateQuotationDto) {
+    const existing = await this.prisma.quotation.findUnique({ where: { id } })
+    if (!existing) throw new NotFoundException('报价不存在')
+    if (existing.status !== 'submitted') {
+      throw new BadRequestException('只有未处理的报价可以修改')
+    }
+    const result = await this.prisma.quotation.updateMany({
+      where: { id, status: 'submitted' },
+      data: {
+        totalAmount: dto.totalAmount,
+        validUntil: dto.validUntil ? new Date(dto.validUntil) : null,
+        remark: dto.remark?.trim() || null
+      }
+    })
+    if (!result.count) throw new BadRequestException('报价状态已变化，请刷新后重试')
+    return this.prisma.quotation.findUniqueOrThrow({
+      where: { id },
+      include: {
+        rfq: true,
+        supplier: true,
+        purchaseOrder: { select: { id: true, orderNo: true } }
+      }
+    })
+  }
+
+  /**
+   * 删除尚未生成订单且未被选中的报价
+   * @param id 报价 ID
+   * @returns 删除结果
+   */
+  async remove(id: string): Promise<{ success: boolean }> {
+    const existing = await this.prisma.quotation.findUnique({
+      where: { id },
+      include: { purchaseOrder: { select: { id: true } } }
+    })
+    if (!existing) throw new NotFoundException('报价不存在')
+    if (existing.status === 'selected') {
+      throw new BadRequestException('已选中或已生成订单的报价不能删除')
+    }
+    if (existing.purchaseOrder) {
+      throw new BadRequestException('已生成订单的报价不能删除')
+    }
+    await this.prisma.quotation.delete({ where: { id } })
+    return { success: true }
+  }
+
+  /**
    * 选中报价：同询价单下其他报价自动淘汰
    * @param id 报价 ID
    * @returns 选中的报价
@@ -65,7 +121,28 @@ export class QuotationsService {
       throw new NotFoundException('报价不存在')
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    return this.prisma.$transaction(async (tx) => {
+      // 锁定所属询价单，保证并发点击时只有一份报价能够完成选中。
+      await tx.$queryRaw<Array<{ id: string }>>(
+        Prisma.sql`SELECT id FROM rfqs WHERE id = ${quotation.rfqId}::uuid FOR UPDATE`
+      )
+      const current = await tx.quotation.findUnique({ where: { id } })
+      const selected = await tx.quotation.findFirst({
+        where: { rfqId: quotation.rfqId, status: 'selected' },
+        select: { id: true, quotationNo: true }
+      })
+      if (selected) {
+        if (selected.id === id) {
+          throw new BadRequestException(`报价 ${selected.quotationNo} 已经选中，无需重复操作`)
+        }
+        throw new BadRequestException(
+          `该询价单已选中报价 ${selected.quotationNo}，不能重复选择其他报价`
+        )
+      }
+      if (!current || current.status !== 'submitted') {
+        throw new BadRequestException('只有未处理的报价可以选中')
+      }
+
       // 关闭询价停止收新报价，但已收的报价仍可评选一次。
       await tx.rfq.update({ where: { id: quotation.rfqId }, data: { status: 'closed' } })
       const winner = await tx.quotation.updateMany({ where: { id, status: 'submitted' }, data: { status: 'selected' } })
@@ -74,11 +151,11 @@ export class QuotationsService {
         where: { rfqId: quotation.rfqId, id: { not: id }, status: 'submitted' },
         data: { status: 'rejected' }
       })
-    })
 
-    return this.prisma.quotation.findUnique({
-      where: { id },
-      include: { rfq: true, supplier: true }
+      return tx.quotation.findUnique({
+        where: { id },
+        include: { rfq: true, supplier: true }
+      })
     })
   }
 

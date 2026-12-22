@@ -1,7 +1,12 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common'
 
 import { createDocumentNo } from '../../common/utils/document-number'
-import { type AuthUser, canReview } from '../../common/auth/auth-user'
+import {
+  type AuthUser,
+  canPermission,
+  canReview,
+  canViewAllPurchaseRequests
+} from '../../common/auth/auth-user'
 import { NotificationService } from '../notification/notification.service'
 import { PrismaService } from '../../prisma/prisma.service'
 import type { CreatePurchaseRequestDto } from './dto/create-purchase-request.dto'
@@ -19,12 +24,26 @@ export class PurchaseRequestsService {
     private readonly notification: NotificationService
   ) {}
 
+  /** 当前账号可见的采购申请范围：审批/审计看全部，采购专员额外看已通过及后续单据 */
+  private visibilityScope(user: AuthUser) {
+    if (canViewAllPurchaseRequests(user)) return {}
+    if (canPermission(user, 'rfqs:create')) {
+      return {
+        OR: [
+          { applicantId: user.id },
+          { status: { in: ['approved', 'ordered', 'received'] } }
+        ]
+      }
+    }
+    return { applicantId: user.id }
+  }
+
   /**
    * 查询采购申请列表
    * @returns 分页结果
    */
   async findAll(user: AuthUser) {
-    const where = canReview(user) ? {} : { applicantId: user.id }
+    const where = this.visibilityScope(user)
     const [items, total] = await Promise.all([
       this.prisma.purchaseRequest.findMany({
         where,
@@ -54,7 +73,7 @@ export class PurchaseRequestsService {
    */
   async findOne(id: string, user: AuthUser) {
     const request = await this.prisma.purchaseRequest.findUnique({
-      where: { id, ...(canReview(user) ? {} : { applicantId: user.id }) },
+      where: { id, ...this.visibilityScope(user) },
       include: {
         applicant: { select: { displayName: true } },
         items: { include: { material: true } },
@@ -75,7 +94,7 @@ export class PurchaseRequestsService {
    */
   async findByNo(requestNo: string, user: AuthUser) {
     const request = await this.prisma.purchaseRequest.findUnique({
-      where: { requestNo, ...(canReview(user) ? {} : { applicantId: user.id }) },
+      where: { requestNo, ...this.visibilityScope(user) },
       include: {
         applicant: { select: { displayName: true } },
         items: { include: { material: true } },
@@ -102,28 +121,44 @@ export class PurchaseRequestsService {
       throw new BadRequestException('系统缺少默认申请人，请先执行数据库种子')
     }
 
-    const items = dto.items.map((item) => ({
-      materialId: item.materialId,
-      quantity: item.quantity,
-      unitPrice: item.unitPrice ?? 0,
-      amount: Number((item.quantity * (item.unitPrice ?? 0)).toFixed(2)),
-      remark: item.remark
-    }))
-    const totalAmount = items.reduce((sum, item) => sum + item.amount, 0)
+    const { items, totalAmount } = this.buildItems(dto)
+    // 幂等键来自调用方的建单意图；空值表示普通创建，不做去重。
+    const idempotencyKey = dto.idempotencyKey?.trim() || undefined
+    if (idempotencyKey) {
+      const existing = await this.prisma.purchaseRequest.findUnique({
+        where: { idempotencyKey },
+        include: { items: { include: { material: true } } }
+      })
+      // 重放同一意图时直接返回已创建的单据，避免重复占用库存和审批额度。
+      if (existing) return existing
+    }
 
-    return this.prisma.purchaseRequest.create({
-      data: {
-        requestNo: createDocumentNo('PR'),
-        title: dto.title,
-        applicantId: applicant.id,
-        department: dto.department,
-        reason: dto.reason,
-        status: 'draft',
-        totalAmount,
-        items: { create: items }
-      },
-      include: { items: { include: { material: true } } }
-    })
+    try {
+      return await this.prisma.purchaseRequest.create({
+        data: {
+          requestNo: createDocumentNo('PR'),
+          title: dto.title,
+          applicantId: applicant.id,
+          department: dto.department,
+          reason: dto.reason,
+          status: 'draft',
+          totalAmount,
+          idempotencyKey,
+          items: { create: items }
+        },
+        include: { items: { include: { material: true } } }
+      })
+    } catch (error) {
+      // 并发重放时唯一索引可能先被另一个请求占用，回查并返回先写入的单据。
+      if (idempotencyKey && (error as { code?: string }).code === 'P2002') {
+        const existing = await this.prisma.purchaseRequest.findUnique({
+          where: { idempotencyKey },
+          include: { items: { include: { material: true } } }
+        })
+        if (existing) return existing
+      }
+      throw error
+    }
   }
 
   /**
@@ -215,6 +250,61 @@ export class PurchaseRequestsService {
     return updated
   }
 
+  /**
+   * 修改尚未审批完成的申请
+   * 草稿保存后仍为草稿，待审批申请保存后保持待审批，不改变审批流程状态。
+   * @param id 采购申请 ID
+   * @param dto 修改后的申请内容
+   * @param user 当前登录用户
+   * @returns 更新后的申请
+   */
+  async update(id: string, dto: CreatePurchaseRequestDto, user: AuthUser) {
+    const existing = await this.prisma.purchaseRequest.findUnique({ where: { id } })
+    if (!existing) {
+      throw new NotFoundException('采购申请不存在')
+    }
+    if (existing.applicantId !== user.id) {
+      throw new ForbiddenException('只能修改本人的申请')
+    }
+    if (existing.status !== 'draft' && existing.status !== 'submitted') {
+      throw new ConflictException('只有草稿或待审批的申请可以直接修改，已审批的申请不能修改')
+    }
+    const title = dto.title.trim()
+    if (!title) {
+      throw new BadRequestException('申请标题不能为空')
+    }
+    const { items, totalAmount } = this.buildItems(dto)
+
+    return this.prisma.$transaction(async (transaction) => {
+      // 带上原更新时间做乐观锁，防止修改与审批并发时覆盖审批结果。
+      const result = await transaction.purchaseRequest.updateMany({
+        where: {
+          id,
+          status: existing.status,
+          applicantId: user.id,
+          updatedAt: existing.updatedAt
+        },
+        data: {
+          title,
+          department: dto.department?.trim() || null,
+          reason: dto.reason?.trim() || null,
+          totalAmount
+        }
+      })
+      if (result.count !== 1) {
+        throw new ConflictException('申请状态已变化，请刷新后重试')
+      }
+      await transaction.purchaseRequestItem.deleteMany({ where: { requestId: id } })
+      await transaction.purchaseRequestItem.createMany({
+        data: items.map((item) => ({ ...item, requestId: id }))
+      })
+      return transaction.purchaseRequest.findUniqueOrThrow({
+        where: { id },
+        include: { items: { include: { material: true } } }
+      })
+    })
+  }
+
   /** 更新被驳回的申请并重新提交，保留此前的审批记录 */
   async resubmit(id: string, dto: CreatePurchaseRequestDto, user: AuthUser) {
     const existing = await this.prisma.purchaseRequest.findUnique({ where: { id } })
@@ -226,14 +316,7 @@ export class PurchaseRequestsService {
     }
     if (existing.applicantId !== user.id) throw new BadRequestException('只能修改本人被驳回的申请')
 
-    const items = dto.items.map((item) => ({
-      materialId: item.materialId,
-      quantity: item.quantity,
-      unitPrice: item.unitPrice ?? 0,
-      amount: Number((item.quantity * (item.unitPrice ?? 0)).toFixed(2)),
-      remark: item.remark
-    }))
-    const totalAmount = items.reduce((sum, item) => sum + item.amount, 0)
+    const { items, totalAmount } = this.buildItems(dto)
 
     const updated = await this.prisma.$transaction(async (transaction) => {
       const result = await transaction.purchaseRequest.updateMany({
@@ -264,5 +347,46 @@ export class PurchaseRequestsService {
       amount: String(updated.totalAmount), operator: user.displayName
     })
     return updated
+  }
+
+  /**
+   * 删除尚未进入审批结果或下游流程的申请
+   * @param id 采购申请 ID
+   * @param user 当前登录用户
+   * @returns 删除结果
+   */
+  async remove(id: string, user: AuthUser): Promise<{ success: boolean }> {
+    const existing = await this.prisma.purchaseRequest.findUnique({
+      where: { id },
+      include: { _count: { select: { rfqs: true, purchaseOrders: true } } }
+    })
+    if (!existing) throw new NotFoundException('采购申请不存在')
+    if (existing.applicantId !== user.id && user.role !== 'admin') {
+      throw new ForbiddenException('只能删除本人的采购申请')
+    }
+    if (existing.status !== 'draft' && existing.status !== 'rejected') {
+      throw new ConflictException('只有草稿或被驳回的申请可以删除')
+    }
+    if (existing._count.rfqs || existing._count.purchaseOrders) {
+      throw new ConflictException('该申请已关联询价或订单，不能删除')
+    }
+    await this.prisma.purchaseRequest.delete({ where: { id } })
+    return { success: true }
+  }
+
+  /**
+   * 生成申请明细及总金额，创建、修改与重新提交共用同一金额算法
+   * @param dto 申请入参
+   * @returns 明细列表与总金额
+   */
+  private buildItems(dto: CreatePurchaseRequestDto) {
+    const items = dto.items.map((item) => ({
+      materialId: item.materialId,
+      quantity: item.quantity,
+      unitPrice: item.unitPrice ?? 0,
+      amount: Number((item.quantity * (item.unitPrice ?? 0)).toFixed(2)),
+      remark: item.remark
+    }))
+    return { items, totalAmount: items.reduce((sum, item) => sum + item.amount, 0) }
   }
 }

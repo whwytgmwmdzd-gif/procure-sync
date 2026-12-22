@@ -1,5 +1,10 @@
 import { Injectable } from '@nestjs/common'
-import { type AuthUser, canReview } from '../../common/auth/auth-user'
+import {
+  type AuthUser,
+  canPermission,
+  canReview,
+  canViewAllPurchaseRequests
+} from '../../common/auth/auth-user'
 
 import { PrismaService } from '../../prisma/prisma.service'
 
@@ -54,7 +59,16 @@ export class DashboardService {
    * @returns 汇总指标、状态分布、趋势与最近申请
    */
   async summary(user: AuthUser): Promise<DashboardSummary> {
-    const where = canReview(user) ? {} : { applicantId: user.id }
+    const where = canViewAllPurchaseRequests(user)
+      ? {}
+      : canPermission(user, 'rfqs:create')
+        ? {
+            OR: [
+              { applicantId: user.id },
+              { status: { in: ['approved', 'ordered', 'received'] } }
+            ]
+          }
+        : { applicantId: user.id }
     const requestRows = await this.prisma.purchaseRequest.findMany({
       where,
       select: { status: true, totalAmount: true, createdAt: true }

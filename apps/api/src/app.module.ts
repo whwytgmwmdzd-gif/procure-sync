@@ -13,6 +13,7 @@ import { PaymentsModule } from './modules/payments/payments.module'
 import { PurchaseRequestsModule } from './modules/purchase-requests/purchase-requests.module'
 import { QuotationsModule } from './modules/quotations/quotations.module'
 import { RfqsModule } from './modules/rfqs/rfqs.module'
+import { RolesModule } from './modules/roles/roles.module'
 import { SuppliersModule } from './modules/suppliers/suppliers.module'
 import { UsersModule } from './modules/users/users.module'
 import { HealthModule } from './health/health.module'
@@ -27,6 +28,7 @@ import { PrismaModule } from './prisma/prisma.module'
     AuthModule,
     DashboardModule,
     UsersModule,
+    RolesModule,
     SuppliersModule,
     MaterialsModule,
     NotificationModule,

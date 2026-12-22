@@ -48,6 +48,10 @@ export interface RoleDto {
   name: string
   /** 角色描述 */
   description?: string
+  /** 当前角色拥有的按钮级权限编码 */
+  permissions?: string[]
+  /** 使用该角色的人员数量 */
+  userCount?: number
 }
 
 /** 用户 */
@@ -260,5 +264,15 @@ export interface StockMovementDto {
   remark?: string
   /** 创建时间 */
   createdAt: string
+}
+
+/** 物料新建表单下拉预设，仅管理员可维护 */
+export interface MaterialOptionConfig {
+  /** 规格型号常用预设 */
+  spec: string[]
+  /** 计量单位常用预设 */
+  unit: string[]
+  /** 物料分类常用预设 */
+  category: string[]
 }
 export type { OperationsDto, StockBalanceDto } from './operations'

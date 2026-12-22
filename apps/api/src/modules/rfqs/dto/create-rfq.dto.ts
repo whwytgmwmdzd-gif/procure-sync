@@ -16,3 +16,16 @@ export class CreateRfqDto {
   @IsDateString()
   deadline?: string
 }
+
+/** 修改草稿询价单参数 */
+export class UpdateRfqDto {
+  /** 询价标题 */
+  @IsString()
+  @IsNotEmpty({ message: '询价标题不能为空' })
+  title!: string
+
+  /** 报价截止时间，留空表示清除截止日期 */
+  @IsOptional()
+  @IsDateString()
+  deadline?: string | null
+}

@@ -1,9 +1,9 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common'
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common'
 import { Prisma } from '@prisma/client'
 
 import { createDocumentNo } from '../../common/utils/document-number'
 import { PrismaService } from '../../prisma/prisma.service'
-import type { CreateRfqDto } from './dto/create-rfq.dto'
+import type { CreateRfqDto, UpdateRfqDto } from './dto/create-rfq.dto'
 
 /** 询价单服务：从采购申请生成询价并维护状态 */
 @Injectable()
@@ -84,6 +84,50 @@ export class RfqsService {
       },
       include: { request: true }
     })
+  }
+
+  /**
+   * 修改尚未发送的草稿询价
+   * @param id 询价单 ID
+   * @param dto 标题与截止日期
+   * @returns 更新后的询价单
+   */
+  async update(id: string, dto: UpdateRfqDto) {
+    const title = dto.title.trim()
+    if (!title) throw new BadRequestException('询价标题不能为空')
+    const existing = await this.prisma.rfq.findUnique({ where: { id }, select: { status: true } })
+    if (!existing) throw new NotFoundException('询价单不存在')
+    if (existing.status !== 'draft') throw new ConflictException('只有草稿询价单可以修改')
+    const result = await this.prisma.rfq.updateMany({
+      where: { id, status: 'draft' },
+      data: {
+        title,
+        deadline: dto.deadline ? new Date(dto.deadline) : null
+      }
+    })
+    if (!result.count) throw new ConflictException('询价单状态已变化，请刷新后重试')
+    return this.findOne(id)
+  }
+
+  /**
+   * 删除尚未产生报价或订单的草稿询价
+   * @param id 询价单 ID
+   * @returns 删除结果
+   */
+  async remove(id: string): Promise<{ success: boolean }> {
+    const existing = await this.prisma.rfq.findUnique({
+      where: { id },
+      include: {
+        _count: { select: { quotations: true, purchaseOrders: true } }
+      }
+    })
+    if (!existing) throw new NotFoundException('询价单不存在')
+    if (existing.status !== 'draft') throw new ConflictException('只有草稿询价单可以删除')
+    if (existing._count.quotations || existing._count.purchaseOrders) {
+      throw new ConflictException('该询价单已产生报价或订单，不能删除')
+    }
+    await this.prisma.rfq.delete({ where: { id } })
+    return { success: true }
   }
 
   /**

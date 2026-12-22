@@ -1,3 +1,4 @@
+import { Transform } from 'class-transformer'
 import { IsEmail, IsIn, IsNotEmpty, IsOptional, IsString } from 'class-validator'
 
 /** 创建供应商参数 */
@@ -23,6 +24,7 @@ export class CreateSupplierDto {
   contactPhone?: string
 
   /** 邮箱 */
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsOptional()
   @IsEmail({}, { message: '邮箱格式不正确' })
   email?: string

@@ -6,6 +6,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  MaxLength,
   Min,
   ValidateNested
 } from 'class-validator'
@@ -57,4 +58,13 @@ export class CreatePurchaseRequestDto {
   @ValidateNested({ each: true })
   @Type(() => CreatePurchaseRequestItemDto)
   items!: CreatePurchaseRequestItemDto[]
+
+  /**
+   * 幂等键：同一次建单意图在重试时复用同一个值。
+   * 由调用方（AI 助手）生成，业务侧据此返回原单据而不是重复创建。
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(64, { message: '幂等键长度不能超过 64 位' })
+  idempotencyKey?: string
 }

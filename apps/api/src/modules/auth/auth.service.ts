@@ -4,8 +4,18 @@ import type { Role, User } from '@prisma/client'
 import bcrypt from 'bcryptjs'
 import { createHash, randomBytes } from 'node:crypto'
 
+import { ALL_PERMISSION_CODES } from '../../common/auth/permissions'
 import { PrismaService } from '../../prisma/prisma.service'
 import type { LoginDto } from './dto/login.dto'
+
+/** 带角色按钮权限的数据库用户类型 */
+type UserWithRolePermissions = User & {
+  /** 当前角色及其权限映射 */
+  role: Role & {
+    /** 角色拥有的按钮权限记录 */
+    permissions: Array<{ permission: string }>
+  }
+}
 
 /** 认证服务：校验数据库中的用户密码并签发临时令牌 */
 @Injectable()
@@ -21,7 +31,7 @@ export class AuthService {
   async login(dto: LoginDto): Promise<LoginResponseDto> {
     const user = await this.prisma.user.findUnique({
       where: { username: dto.username.trim() },
-      include: { role: true }
+      include: { role: { include: { permissions: true } } }
     })
 
     if (!user || user.status !== 'enabled') {
@@ -58,12 +68,30 @@ export class AuthService {
     const token = authorization?.match(/^Bearer ([a-f0-9]{64})$/i)?.[1]
     const session = token ? await this.prisma.loginSession.findUnique({
       where: { tokenHash: this.digest(token) },
-      include: { user: { select: { id: true, displayName: true, status: true, role: { select: { code: true } } } } }
+      include: {
+        user: {
+          select: {
+            id: true,
+            displayName: true,
+            status: true,
+            role: { select: { code: true, permissions: { select: { permission: true } } } }
+          }
+        }
+      }
     }) : null
     if (!session || session.expiresAt <= new Date() || session.user.status !== 'enabled') {
       throw new UnauthorizedException('登录已失效，请重新登录')
     }
-    return { id: session.user.id, displayName: session.user.displayName, role: session.user.role.code }
+    const permissions =
+      session.user.role.code === 'admin'
+        ? [...ALL_PERMISSION_CODES]
+        : session.user.role.permissions.map((item) => item.permission)
+    return {
+      id: session.user.id,
+      displayName: session.user.displayName,
+      role: session.user.role.code,
+      permissions
+    }
   }
 
   /** 仅注销当前终端提交的会话 */
@@ -77,12 +105,17 @@ export class AuthService {
    * @param user 带角色信息的数据库用户
    * @returns 前端可用的用户信息
    */
-  private toUserDto(user: User & { role: Role }): UserDto {
+  private toUserDto(user: UserWithRolePermissions): UserDto {
+    const permissions =
+      user.role.code === 'admin'
+        ? [...ALL_PERMISSION_CODES]
+        : user.role.permissions.map((item) => item.permission)
     const role: RoleDto = {
       id: user.role.id,
       code: user.role.code,
       name: user.role.name,
-      description: user.role.description ?? undefined
+      description: user.role.description ?? undefined,
+      permissions
     }
 
     return {

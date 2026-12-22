@@ -27,3 +27,21 @@ export class CreateQuotationDto {
   @IsString()
   remark?: string
 }
+
+/** 修改未处理报价的可调整字段 */
+export class UpdateQuotationDto {
+  /** 报价总金额 */
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  totalAmount!: number
+
+  /** 报价有效期，留空表示清除 */
+  @IsOptional()
+  @IsDateString()
+  validUntil?: string | null
+
+  /** 报价备注 */
+  @IsOptional()
+  @IsString()
+  remark?: string
+}
