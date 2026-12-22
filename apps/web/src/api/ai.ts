@@ -200,13 +200,13 @@ export interface AiStreamHandlers {
   onToolResult: (result: AiToolResultEvent) => void
 }
 
-/** AI 服务基地址，Compose 中使用同源路径。 */
-function aiBaseUrl(): string {
+/** AI 服务基地址，Compose 中使用同源路径；知识库管理接口复用同一入口。 */
+export function aiBaseUrl(): string {
   return (import.meta.env.VITE_AI_BASE_URL || 'http://localhost:8000').replace(/\/$/, '')
 }
 
-/** 会话历史接口要求当前用户令牌，匿名时不发起请求。 */
-function aiHeaders(accessToken?: string): Record<string, string> {
+/** 会话历史与知识库接口要求当前用户令牌，匿名时不附带认证头。 */
+export function aiHeaders(accessToken?: string): Record<string, string> {
   return accessToken ? { Authorization: `Bearer ${accessToken}` } : {}
 }
 

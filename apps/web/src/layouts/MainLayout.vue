@@ -77,6 +77,7 @@ import {
   Money,
   Moon,
   OfficeBuilding,
+  Reading,
   Setting,
   ShoppingCart,
   Stamp,
@@ -142,6 +143,14 @@ const navigation = computed(() => {
         ...(userStore.can('quotations:view') ? [item('/quotations', Money)] : []),
         ...(userStore.can('orders:view') ? [item('/orders', ShoppingCart)] : []),
         ...(userStore.can('inventory:view') ? [item('/inventory', House)] : [])
+      ]
+    },
+    {
+      title: '知识管理',
+      items: [
+        ...(userStore.canAny(['knowledge:view', 'knowledge:manage'])
+          ? [item('/knowledge', Reading)]
+          : [])
       ]
     },
     {

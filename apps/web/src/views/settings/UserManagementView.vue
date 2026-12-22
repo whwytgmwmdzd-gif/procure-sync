@@ -39,6 +39,9 @@
             <el-table v-loading="loading" :data="users" border height="100%">
               <el-table-column prop="username" label="登录账号" min-width="130" />
               <el-table-column prop="displayName" label="姓名" min-width="130" />
+              <el-table-column label="部门" min-width="120">
+                <template #default="{ row }">{{ row.department || '未设置' }}</template>
+              </el-table-column>
               <el-table-column label="角色" min-width="140">
                 <template #default="{ row }">
                   <el-tag type="info">{{ row.role?.name ?? '未分配' }}</el-tag>
@@ -240,6 +243,9 @@
         <el-form-item label="显示名称" required>
           <el-input v-model="userForm.displayName" placeholder="显示在申请人、审批人位置" />
         </el-form-item>
+        <el-form-item label="所属部门">
+          <el-input v-model="userForm.department" maxlength="128" placeholder="用于知识库按部门授权，可留空" />
+        </el-form-item>
         <el-form-item label="角色" required>
           <el-select v-model="userForm.roleId" style="width: 100%" placeholder="选择角色">
             <el-option
@@ -360,7 +366,7 @@ const selectedRole = computed(() =>
   roles.value.find((role) => role.id === selectedRoleId.value)
 )
 /** 不可删除的系统内置角色编码 */
-const builtInCodes = ['admin', 'approver', 'user']
+const builtInCodes = ['admin', 'approver', 'user', 'knowledge-admin']
 
 /** 人员新增/修改弹窗显示状态 */
 const userDialogVisible = ref(false)
@@ -372,6 +378,8 @@ const savingUser = ref(false)
 const userForm = reactive({
   username: '',
   displayName: '',
+  /** 用户所属部门，用于知识库按部门控制可见范围。 */
+  department: '',
   roleId: '',
   status: 'enabled' as 'enabled' | 'disabled',
   password: ''
@@ -449,6 +457,7 @@ function openUserDialog(user?: UserDto): void {
   Object.assign(userForm, {
     username: user?.username ?? '',
     displayName: user?.displayName ?? '',
+    department: user?.department ?? '',
     roleId: user?.roleId ?? roles.value.find((role) => role.code === 'user')?.id ?? '',
     status: user?.status ?? 'enabled',
     password: ''
@@ -477,6 +486,7 @@ async function saveUser(): Promise<void> {
     const payload: Record<string, unknown> = {
       username: userForm.username.trim(),
       displayName: userForm.displayName.trim(),
+      department: userForm.department.trim(),
       roleId: userForm.roleId,
       status: userForm.status
     }

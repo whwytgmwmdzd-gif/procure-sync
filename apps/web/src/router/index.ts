@@ -57,6 +57,15 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '物料选项配置', permission: 'settings:view' }
       },
       {
+        path: '/knowledge',
+        name: 'knowledge',
+        component: () => import('@/views/knowledge/KnowledgeManagementView.vue'),
+        meta: {
+          title: '知识库管理',
+          permissionsAny: ['knowledge:view', 'knowledge:manage']
+        }
+      },
+      {
         path: '/users',
         name: 'users',
         component: () => import('@/views/settings/UserManagementView.vue'),
