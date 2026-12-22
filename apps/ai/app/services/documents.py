@@ -196,3 +196,39 @@ def _merge_hits(
         hit["score"] = round(float(hit["score"]), 6)
         hit.pop("chunk_id", None)
     return hits
+
+
+def merge_ranked_lists(ranked_lists: list[list[dict]], limit: int) -> list[dict]:
+    """按 RRF 融合多路已排序候选，同一片段累加倒数排名分后取前 limit 条。
+
+    多查询扩展会把每个检索式各自的混合检索结果再融合一次，复用同一套
+    RRF 常数，保证单查询和多查询的排序口径一致。
+    """
+    merged: dict[str, dict] = {}
+    for hits in ranked_lists:
+        for rank, row in enumerate(hits):
+            item = dict(row)
+            fallback_key = f"{item.get('document_id')}:{item.get('chunk_index')}"
+            key = str(item.get("chunk_id") or fallback_key)
+            rrf = 1.0 / (60 + rank + 1)
+            existing = merged.get(key)
+            if existing is None:
+                item["score"] = rrf
+                item["_sources"] = {str(item.get("match") or "vector")}
+                merged[key] = item
+                continue
+            existing["score"] += rrf
+            existing["_sources"].add(str(item.get("match") or "vector"))
+            existing["similarity"] = max(
+                float(existing["similarity"]),
+                float(item["similarity"]),
+            )
+    hits = sorted(merged.values(), key=lambda item: item["score"], reverse=True)[:limit]
+    for hit in hits:
+        sources = hit.pop("_sources", set())
+        # 同一片段被向量和词法同时召回时沿用 hybrid 标记，保持前端展示语义。
+        if len(sources) > 1 and "lexical" in sources:
+            hit["match"] = "hybrid"
+        hit["score"] = round(float(hit["score"]), 6)
+        hit.pop("chunk_id", None)
+    return hits

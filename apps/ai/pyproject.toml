@@ -22,6 +22,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "ruff>=0.9,<1", "pyyaml>=6,<7"]
+# 本地 CrossEncoder 精排是可选项，不安装时 HTTP 精排与 RRF 回退仍可用
+rerank = ["onnxruntime>=1.20,<2", "transformers>=4.44,<6", "numpy>=1.26,<3"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]

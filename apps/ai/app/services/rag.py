@@ -1,13 +1,24 @@
 """知识库检索结果筛选与聊天提示词组装。"""
 
+import logging
 from typing import Any
 
+import httpx
 from psycopg_pool import AsyncConnectionPool
 
+from app.config import Settings
 from app.prompts import SYSTEM_PROMPT_SPEC, TOOL_PROMPT_SPEC
 from app.schemas.api import ChatMessage
-from app.services.documents import LEXICAL_MIN_SIMILARITY, search_documents
+from app.services.documents import (
+    LEXICAL_MIN_SIMILARITY,
+    merge_ranked_lists,
+    search_documents,
+)
 from app.services.embedding import EmbeddingProvider
+from app.services.query_rewrite import rewrite_query
+from app.services.rerank import create_reranker, rerank_hits
+
+logger = logging.getLogger(__name__)
 
 # 注入片段的总字符上限，控制上下文成本并保留多轮对话空间。
 MAX_CONTEXT_CHARS = 6000
@@ -24,16 +35,49 @@ async def retrieve_sources(
     query: str,
     top_k: int,
     min_similarity: float,
+    *,
+    settings: Settings | None = None,
+    http: httpx.AsyncClient | None = None,
+    history: list[ChatMessage] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """返回用于提示词的片段和可展示给前端的来源摘要。"""
-    result = await search_documents(pool, provider, query, top_k)
+    """返回用于提示词的片段和可展示给前端的来源摘要。
+
+    查询改写与精排都是可选增强：未开启时保持原来的单查询 RRF 检索；
+    开启后先按 2~3 个检索式召回候选，再融合并精排，任何失败都回退粗排顺序。
+    """
+    variants = [query]
+    if settings is not None and settings.query_rewrite_enabled and query:
+        rewrite = await rewrite_query(query, history, settings, http)
+        if rewrite.queries:
+            variants = rewrite.queries
+    reranker = create_reranker(settings, http)
+    # 精排需要更多候选时扩大召回窗口；未启用精排时完全保持原有 top_k 召回。
+    recall_k = max(top_k, settings.rerank_candidates) if reranker and settings else top_k
+    results = await _search_variants(pool, provider, variants, recall_k)
+    hits = results[0] if len(results) == 1 else merge_ranked_lists(results, recall_k)
     selected: list[dict[str, Any]] = []
     used_chars = 0
-    for hit in result["hits"]:
+    candidates: list[dict[str, Any]] = []
+    for hit in hits:
         # 词法/混合命中的相似度是 trigram 分值，不能直接套用余弦阈值。
         floor = min_similarity if hit.get("match") == "vector" else LEXICAL_MIN_SIMILARITY
         if hit["similarity"] < floor:
             continue
+        candidates.append(hit)
+    # 阈值过滤后再精排，保持原有“低相似度片段不进入提示词”的语义。
+    if reranker and candidates:
+        ranked, fallback_reason = await rerank_hits(
+            reranker,
+            query,
+            candidates,
+            top_k,
+            settings.rerank_timeout_seconds if settings else 6,
+        )
+        if fallback_reason:
+            logger.info("本轮检索使用 RRF 顺序：%s", fallback_reason)
+    else:
+        ranked = candidates[:top_k]
+    for hit in ranked:
         remaining = MAX_CONTEXT_CHARS - used_chars
         if remaining <= 0:
             break
@@ -55,6 +99,20 @@ async def retrieve_sources(
         for hit in selected
     ]
     return selected, sources
+
+
+async def _search_variants(
+    pool: AsyncConnectionPool,
+    provider: EmbeddingProvider,
+    variants: list[str],
+    recall_k: int,
+) -> list[list[dict[str, Any]]]:
+    """按检索式顺序召回候选；保持顺序以便多查询融合时稳定复现。"""
+    results: list[list[dict[str, Any]]] = []
+    for variant in variants:
+        result = await search_documents(pool, provider, variant, recall_k)
+        results.append(result["hits"])
+    return results
 
 
 def build_messages(

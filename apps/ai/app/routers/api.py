@@ -804,6 +804,9 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                             query,
                             settings.kb_top_k,
                             settings.kb_min_similarity,
+                            settings=settings,
+                            http=request.app.state.http,
+                            history=body.messages,
                         ),
                         timeout=max(0.001, deadline - time.monotonic()),
                     )

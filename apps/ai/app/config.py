@@ -52,6 +52,33 @@ class Settings(BaseSettings):
     kb_top_k: int = Field(default=3, ge=1, le=10)
     # 低于该余弦相似度的片段不进入提示词，避免无关制度干扰回答。
     kb_min_similarity: float = Field(default=0.45, ge=-1, le=1)
+    # 查询改写总开关；默认关闭，保持升级前的单查询混合检索行为。
+    query_rewrite_enabled: bool = False
+    # 改写调用模型的独立超时，超时或失败时静默回退原始问题。
+    query_rewrite_timeout_seconds: float = Field(default=12, gt=0, le=30)
+    # 单次改写最多保留的检索式数量（含指代消解后的主问题）。
+    query_rewrite_max_queries: int = Field(default=3, ge=1, le=5)
+    # 多轮指代消解时送入模型的最近历史消息条数。
+    query_rewrite_history_messages: int = Field(default=4, ge=0, le=12)
+    # 精排总开关；关闭时完全沿用现有 RRF 顺序。
+    rerank_enabled: bool = False
+    # 精排提供方：none 关闭，http 调 TEI/SiliconFlow，local 载入本地 ONNX 模型。
+    rerank_provider: Literal["none", "http", "local"] = "none"
+    # 粗排阶段送入精排的候选片段数，默认前 20 条。
+    rerank_candidates: int = Field(default=20, ge=1, le=100)
+    # 精排调用超时，超时后回退粗排 RRF 顺序且不影响问答主流程。
+    rerank_timeout_seconds: float = Field(default=15, gt=0, le=60)
+    # HTTP 精排服务地址，兼容 TEI 根地址与 SiliconFlow /v1 地址。
+    rerank_base_url: str = ""
+    # HTTP 精排服务密钥，只从环境变量读取，不写入仓库。
+    rerank_api_key: SecretStr = SecretStr("")
+    # HTTP 精排模型名；本地提供方使用目录名作为标识。
+    rerank_model: str = ""
+    # 本地 CrossEncoder 的 ONNX 目录，需包含 tokenizer 与模型文件。
+    rerank_model_path: str = ""
+    # 本地精排批大小与最大输入长度，控制 CPU 内存占用和单次延迟。
+    rerank_batch_size: int = Field(default=8, ge=1, le=64)
+    rerank_max_length: int = Field(default=512, ge=32, le=1024)
     # 优先使用独立地址，也接受 Prisma 的 DATABASE_URL 并去掉 schema 查询参数。
     database_url: SecretStr = Field(
         default=SecretStr("postgresql://procure:procure@localhost:5432/procure_sync"),
