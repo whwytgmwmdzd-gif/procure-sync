@@ -16,3 +16,6 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
+# RAG 评测的本地向量缓存与精排模型，体积大且可重新生成
+apps/ai/tests/eval/.cache/
+apps/ai/tests/eval/.models/

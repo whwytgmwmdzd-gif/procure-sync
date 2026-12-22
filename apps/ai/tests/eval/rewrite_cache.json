@@ -1,0 +1,1337 @@
+{
+  "39524a70f61a43ddad25b8a1315208590df6774801138e49bd889149ca0c6955": {
+    "query": "供应商准入评分达到多少分才算合格",
+    "history": [],
+    "original": "供应商准入评分达到多少分才算合格",
+    "resolved": "供应商准入评分达到多少分才算合格",
+    "queries": [
+      "供应商准入评分达到多少分才算合格",
+      "供应商准入 评分 合格标准",
+      "供应商准入评分 多少分 合格"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2034
+  },
+  "54fb1d4ea324e5fe03a5e659487b2296587e4b13ce9b775425697992ba195b3b": {
+    "query": "新供应商现场考察至少需要几个人参加",
+    "history": [],
+    "original": "新供应商现场考察至少需要几个人参加",
+    "resolved": "新供应商现场考察至少需要几个人参加",
+    "queries": [
+      "新供应商现场考察至少需要几个人参加",
+      "新供应商 现场考察 人数要求",
+      "供应商现场审核 参加人数 最少"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 5788
+  },
+  "a04c61cc8535e3a2bdc65a7632c9033a772d03f9498b8f7a7076b9f9a5d689be": {
+    "query": "年度绩效90分以上属于哪一级供应商",
+    "history": [],
+    "original": "年度绩效90分以上属于哪一级供应商",
+    "resolved": "年度绩效90分以上属于哪一级供应商",
+    "queries": [
+      "年度绩效90分以上属于哪一级供应商",
+      "供应商 年度绩效 90分 等级",
+      "供应商 分级 绩效评分 标准"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3214
+  },
+  "ac28629f8d3d14ec376b0d5e0458ab0d81cd10f21c57dd79a0b6d4e8a93db538": {
+    "query": "供应商被列入黑名单一般多长时间",
+    "history": [],
+    "original": "供应商被列入黑名单一般多长时间",
+    "resolved": "供应商被列入黑名单一般多长时间",
+    "queries": [
+      "供应商被列入黑名单一般多长时间",
+      "供应商 黑名单 列入 期限 时长",
+      "失信供应商 拉黑 多久 解除"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 5630
+  },
+  "7a33d86a19360286a8369c6e56751b14c490ff11fbcdceadb202986b2d9891d1": {
+    "query": "单项采购预算达到多少必须公开招标",
+    "history": [],
+    "original": "单项采购预算达到多少必须公开招标",
+    "resolved": "单项采购预算达到多少金额必须公开招标",
+    "queries": [
+      "单项采购预算达到多少金额必须公开招标",
+      "公开招标 采购预算 限额标准",
+      "单项采购 公开招标 金额门槛"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2126
+  },
+  "db98bbd19e3c48260399269376bb8c13bd161b533b47221fee49046bf784c2e2": {
+    "query": "邀请招标至少要邀请几家供应商",
+    "history": [],
+    "original": "邀请招标至少要邀请几家供应商",
+    "resolved": "邀请招标至少要邀请几家供应商",
+    "queries": [
+      "邀请招标至少要邀请几家供应商",
+      "邀请招标 最少 邀请 供应商 数量",
+      "邀请招标 三家 供应商 下限"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3080
+  },
+  "e164b50343a8f92078a3c702dc971d1eff7010e97e6996511bec93c447f8858e": {
+    "query": "询比价采购至少向几家供应商发询价书",
+    "history": [],
+    "original": "询比价采购至少向几家供应商发询价书",
+    "resolved": "询比价采购至少需要向几家供应商发出询价书",
+    "queries": [
+      "询比价采购至少需要向几家供应商发出询价书",
+      "询比价采购 询价书 供应商数量 下限",
+      "询价采购 最少邀请供应商 家数"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4059
+  },
+  "688e82d001aee01f68a24a772b84df984be425c0b9dc2d536e313e6b0adb590e": {
+    "query": "竞争性谈判一般进行几轮报价",
+    "history": [],
+    "original": "竞争性谈判一般进行几轮报价",
+    "resolved": "竞争性谈判一般进行几轮报价",
+    "queries": [
+      "竞争性谈判一般进行几轮报价",
+      "竞争性谈判 轮次 报价 次数",
+      "竞争性谈判 多轮报价 规定"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 1726
+  },
+  "28ec0c81ce8d073369270649d125339624ed735743bf7ae46659123654e3636c": {
+    "query": "单一来源采购需要公示几个工作日",
+    "history": [],
+    "original": "单一来源采购需要公示几个工作日",
+    "resolved": "单一来源采购需要公示几个工作日",
+    "queries": [
+      "单一来源采购需要公示几个工作日",
+      "单一来源采购 公示 工作日",
+      "唯一供应商 采购 公示期限"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4550
+  },
+  "86e5c66431a9da5c95c91e663669ead1f01030856838f0ed7e00c41b001a4e0d": {
+    "query": "评标委员会中技术经济专家占多少比例",
+    "history": [],
+    "original": "评标委员会中技术经济专家占多少比例",
+    "resolved": "评标委员会中技术经济专家应占多少比例",
+    "queries": [
+      "评标委员会中技术经济专家应占多少比例",
+      "评标委员会 技术经济专家 比例",
+      "评标专家 人数占比 不少于三分之二"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2933
+  },
+  "114034e68cfc119bec0e7d7fc3aed90e5e3a34d806296f0a3e6b01fe04db9e06": {
+    "query": "200万元以上的采购合同由谁审批",
+    "history": [],
+    "original": "200万元以上的采购合同由谁审批",
+    "resolved": "200万元以上的采购合同由谁审批",
+    "queries": [
+      "200万元以上的采购合同由谁审批",
+      "200万元以上 采购合同 审批权限",
+      "采购合同 审批层级 金额 200万"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4865
+  },
+  "01ad32ae789122d22f3c0a7f0c811d074642e0ff36e3c387955c93478367f3bd": {
+    "query": "采购合同会签需要在几个工作日内完成",
+    "history": [],
+    "original": "采购合同会签需要在几个工作日内完成",
+    "resolved": "采购合同会签需要在几个工作日内完成",
+    "queries": [
+      "采购合同会签需要在几个工作日内完成",
+      "采购合同 会签 工作日 期限",
+      "合同会签 审批时限 采购"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2813
+  },
+  "e59ca6727f6ed5ecc88f5cead93c5330e7048b0156d679b5761e89c5f84c5668": {
+    "query": "合同变更金额超过30%应如何处理",
+    "history": [],
+    "original": "合同变更金额超过30%应如何处理",
+    "resolved": "合同变更金额超过30%应如何处理",
+    "queries": [
+      "合同变更金额超过30%应如何处理",
+      "合同变更 金额超过30% 处理规定",
+      "合同变更 30% 变更审批 流程"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 5708
+  },
+  "979dce389bcb8d896e8eab66b4a1d6ec8056f83218b7bcf1badec59a78a0d642": {
+    "query": "履约保证金最高收取多少",
+    "history": [],
+    "original": "履约保证金最高收取多少",
+    "resolved": "履约保证金最高收取比例是多少",
+    "queries": [
+      "履约保证金最高收取比例是多少",
+      "履约保证金 最高 比例",
+      "履约保证金 收取上限 限额"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4320
+  },
+  "291e58608199f8300efbeeb25f0784fd89bf7e2c68467c5f587b67e9deca9382": {
+    "query": "10万元以下的计划外采购由谁审批",
+    "history": [],
+    "original": "10万元以下的计划外采购由谁审批",
+    "resolved": "10万元以下的计划外采购由谁审批",
+    "queries": [
+      "10万元以下的计划外采购由谁审批",
+      "计划外采购 10万元 审批权限",
+      "预算外采购 审批人 额度"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3230
+  },
+  "18d5d0b784dde3328f35233b712b2f333350916b20bb72e89f3b713c239c9a6e": {
+    "query": "紧急采购实施后多久补办审批手续",
+    "history": [],
+    "original": "紧急采购实施后多久补办审批手续",
+    "resolved": "紧急采购实施后多久需要补办审批手续",
+    "queries": [
+      "紧急采购实施后多久需要补办审批手续",
+      "紧急采购 补办审批 时限",
+      "应急采购 事后补审批 手续时间"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 5264
+  },
+  "bd8d17a761f5e8d283edfcb6c0b2fe21ab37855523be55e6ef48576002968305": {
+    "query": "框架协议有效期最长可以签几年",
+    "history": [],
+    "original": "框架协议有效期最长可以签几年",
+    "resolved": "框架协议有效期最长可以签几年",
+    "queries": [
+      "框架协议有效期最长可以签几年",
+      "框架协议 有效期 最长 年限",
+      "框架协议 采购期限 规定"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 5171
+  },
+  "8b6ae1bba39ceba4cd6b27681f29320cfd8672e96f005517c6a059954df159e4": {
+    "query": "电子商城采购单笔金额上限是多少",
+    "history": [],
+    "original": "电子商城采购单笔金额上限是多少",
+    "resolved": "电子商城采购单笔金额上限是多少",
+    "queries": [
+      "电子商城采购单笔金额上限是多少",
+      "电子商城 采购 单笔金额 上限",
+      "电子卖场 单笔限额 最高金额"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 5047
+  },
+  "4b8b58869b289e7230be34732ed6d0bb161c4211ea427fb885718d1facc96df0": {
+    "query": "物资到货后多久通知需求部门验收",
+    "history": [],
+    "original": "物资到货后多久通知需求部门验收",
+    "resolved": "物资到货后多久通知需求部门验收",
+    "queries": [
+      "物资到货后多久通知需求部门验收",
+      "物资到货 通知需求部门 验收 时限",
+      "到货验收 通知时间 采购物资"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2485
+  },
+  "f61071140dc4dfd1eee1dd2c12ce62475abceaf962bc71abbfc53ad027bde28a": {
+    "query": "发现质量问题后多少天内提交书面异议",
+    "history": [],
+    "original": "发现质量问题后多少天内提交书面异议",
+    "resolved": "发现质量问题后多少天内提交书面异议",
+    "queries": [
+      "发现质量问题后多少天内提交书面异议",
+      "质量问题 书面异议 提交期限 天",
+      "发现质量问题 异议提出时间规定"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3971
+  },
+  "f528f1d6e6765c6fea86599cdfcfdee5bb5a099e749d6b8dce9f348c53c745ff": {
+    "query": "暂估入库后多久必须取得发票",
+    "history": [],
+    "original": "暂估入库后多久必须取得发票",
+    "resolved": "暂估入库后多久必须取得发票",
+    "queries": [
+      "暂估入库后多久必须取得发票",
+      "暂估入库 发票 取得 期限",
+      "暂估入账 后续发票 时间要求"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4701
+  },
+  "02b761c50419293d4514d301a688275f9781fad7f13748cb83af511ce784eae9": {
+    "query": "增值税专用发票多久内需要认证",
+    "history": [],
+    "original": "增值税专用发票多久内需要认证",
+    "resolved": "增值税专用发票需要在多长时间内认证",
+    "queries": [
+      "增值税专用发票需要在多长时间内认证",
+      "增值税专用发票 认证期限",
+      "专用发票 认证时限 多久"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3008
+  },
+  "2ce81af24711538baa23f576eb5d9a7cc901d83e0d320953d4ff0d995d3213a0": {
+    "query": "采购付款的标准账期是多久",
+    "history": [],
+    "original": "采购付款的标准账期是多久",
+    "resolved": "采购付款的标准账期是多久",
+    "queries": [
+      "采购付款的标准账期是多久",
+      "采购付款 标准账期",
+      "采购 付款期限 账期规定"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3493
+  },
+  "d756caf5a635765355ed7837267eb5b9be1f886106c0b0da73e3fdc304f5ac21": {
+    "query": "预付款一般不能超过合同金额的多少",
+    "history": [],
+    "original": "预付款一般不能超过合同金额的多少",
+    "resolved": "预付款比例一般不能超过合同金额的多少",
+    "queries": [
+      "预付款比例一般不能超过合同金额的多少",
+      "预付款 比例 合同金额 上限",
+      "预付款 支付比例 规定"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3269
+  },
+  "bbb41703d9ed32a5c60df59596faf7d60d3b726e443fb01d4e1389c3de1bb74f": {
+    "query": "质保金在验收后多久退还",
+    "history": [],
+    "original": "质保金在验收后多久退还",
+    "resolved": "质保金在验收后多久退还",
+    "queries": [
+      "质保金在验收后多久退还",
+      "质保金 验收后 退还期限",
+      "质量保证金 退还 时间规定"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4015
+  },
+  "ade2491bb7feaf91f7c679e44ab13fd643b3d9fc384319ddab55b868ec7bdf95": {
+    "query": "采购档案一般保存多少年",
+    "history": [],
+    "original": "采购档案一般保存多少年",
+    "resolved": "采购档案一般保存多少年",
+    "queries": [
+      "采购档案一般保存多少年",
+      "采购档案 保存年限",
+      "采购 文件 档案 保管期限"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2422
+  },
+  "d5d8699b2fb13d66a0b13ffa0c3c725966e02f397f3e09e00de5fd1cb74dce1f": {
+    "query": "采购档案借出最长可以几天归还",
+    "history": [],
+    "original": "采购档案借出最长可以几天归还",
+    "resolved": "采购档案借出后最长多少天必须归还",
+    "queries": [
+      "采购档案借出后最长多少天必须归还",
+      "采购档案 借出 归还期限 天数",
+      "采购档案 借阅 最长期限"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 5356
+  },
+  "db68d2546984006ef44bd6c62a253712901ad0a66020eb7ee6b1a93227558cd5": {
+    "query": "收受供应商礼品价值超过多少需要申报",
+    "history": [],
+    "original": "收受供应商礼品价值超过多少需要申报",
+    "resolved": "收受供应商礼品价值超过多少需要申报",
+    "queries": [
+      "收受供应商礼品价值超过多少需要申报",
+      "收受供应商礼品 申报 标准",
+      "供应商送礼 申报 金额 阈值"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 5392
+  },
+  "86b00925577135c164790e01d7c9107d252542bfab61b3434465cc321295d565": {
+    "query": "哪些亲属在供应商任职需要申报利益冲突",
+    "history": [],
+    "original": "哪些亲属在供应商任职需要申报利益冲突",
+    "resolved": "哪些亲属在供应商任职需要申报利益冲突",
+    "queries": [
+      "哪些亲属在供应商任职需要申报利益冲突",
+      "利益冲突 亲属 供应商 任职 申报",
+      "供应商 关联关系 近亲属 回避 申报"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3003
+  },
+  "fbef4c515b3205f130cded1068e494945e9810a48b5a94abfa491cbd4124b85e": {
+    "query": "三单匹配 订单 入库单 发票",
+    "history": [],
+    "original": "三单匹配 订单 入库单 发票",
+    "resolved": "三单匹配中订单、入库单、发票如何核对",
+    "queries": [
+      "三单匹配中订单、入库单、发票如何核对",
+      "三单匹配 订单 入库单 发票",
+      "三单一致 核对 收货 发票 匹配"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3841
+  },
+  "ae680b2de89bdaad9ff5055564b96912a8930aae0fef5672ccee3c9dd72be380": {
+    "query": "月结60日 战略供应商 账期",
+    "history": [],
+    "original": "月结60日 战略供应商 账期",
+    "resolved": "战略供应商月结60日的账期如何规定",
+    "queries": [
+      "战略供应商月结60日的账期如何规定",
+      "战略供应商 月结60日 账期",
+      "月结60天 付款账期 供应商"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3047
+  },
+  "39022d2bc9210788d696522e3b7ca94d422f4ff804ad3a9520f5512794c3713c": {
+    "query": "5% 履约保证金 50万 上限",
+    "history": [],
+    "original": "5% 履约保证金 50万 上限",
+    "resolved": "履约保证金按5%计算但以50万元为上限的规定是否合理",
+    "queries": [
+      "履约保证金按5%计算但以50万元为上限的规定是否合理",
+      "履约保证金 5% 上限 50万元",
+      "履约保证金 计算比例 最高限额"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4394
+  },
+  "5ac665ef3be311cd85bc8b2c12a89e49800354023fa905249709b63626487d85": {
+    "query": "200万元 300万元 公开招标",
+    "history": [],
+    "original": "200万元 300万元 公开招标",
+    "resolved": "公开招标的金额门槛是多少（如200万元、300万元）",
+    "queries": [
+      "公开招标的金额门槛是多少（如200万元、300万元）",
+      "公开招标 数额标准 200万 300万",
+      "必须公开招标的金额门槛"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3944
+  },
+  "de77f89477724c758242d09c42c545d61e781c529ba68732c1a5e3b181d69b6f": {
+    "query": "40% 预付款 银行保函 审批",
+    "history": [],
+    "original": "40% 预付款 银行保函 审批",
+    "resolved": "40%预付款需要银行保函时由谁审批",
+    "queries": [
+      "40%预付款需要银行保函时由谁审批",
+      "40%预付款 银行保函 审批",
+      "预付款保函 比例 审批权限"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3670
+  },
+  "93eb363a149dc0f3f2d37d8aa0dd9603ce0226838df9a8eef0f3fe3e98cd34b4": {
+    "query": "48小时 紧急采购 补办",
+    "history": [],
+    "original": "48小时 紧急采购 补办",
+    "resolved": "紧急采购后48小时内补办采购手续的规定",
+    "queries": [
+      "紧急采购后48小时内补办采购手续的规定",
+      "紧急采购 48小时 补办手续",
+      "应急采购 补办 时限 要求"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2830
+  },
+  "7b958fa4c47a48e3f6ce2f4d939e0d46acf57664899339a564184f356d969906": {
+    "query": "A级 战略供应商 90分 框架协议",
+    "history": [],
+    "original": "A级 战略供应商 90分 框架协议",
+    "resolved": "A级战略供应商评分90分能否签订框架协议",
+    "queries": [
+      "A级战略供应商评分90分能否签订框架协议",
+      "A级战略供应商 90分 框架协议",
+      "战略供应商 分级 评分 协议签订"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4254
+  },
+  "c7cdb2b2b1a86c6912f969dcf663b8c6a59eeb426b8001decd484ef72e3a5f8f": {
+    "query": "360日 增值税专用发票 认证",
+    "history": [],
+    "original": "360日 增值税专用发票 认证",
+    "resolved": "增值税专用发票360日内认证抵扣的规定",
+    "queries": [
+      "增值税专用发票360日内认证抵扣的规定",
+      "增值税专用发票 360天 认证期限",
+      "专用发票 认证抵扣 360日 逾期"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 6202
+  },
+  "08157bbb7fdc55bd7e25f9380cc21570249b70af210b0a41c36c4151e2b56df2": {
+    "query": "10年 30年 采购档案 保存期限",
+    "history": [],
+    "original": "10年 30年 采购档案 保存期限",
+    "resolved": "采购档案的保存期限是10年还是30年",
+    "queries": [
+      "采购档案的保存期限是10年还是30年",
+      "采购档案 保存期限 10年 30年",
+      "政府采购 采购文件 保管年限"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4020
+  },
+  "1b7553c7997de7a2b1448e17f7db618aa2d38547a993db29216cbcf00d84b876": {
+    "query": "30% 抽查比例 采购审计",
+    "history": [],
+    "original": "30% 抽查比例 采购审计",
+    "resolved": "采购审计中30%的抽查比例如何规定",
+    "queries": [
+      "采购审计中30%的抽查比例如何规定",
+      "采购审计 抽查比例 30%",
+      "采购项目 审计 抽样比例 规定"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 7480
+  },
+  "2de0c55d8a0e9513b4d01f1479b373813349f24f1c57f4c11f33ec5441061dbe": {
+    "query": "500万元 单一来源 董事会备案",
+    "history": [],
+    "original": "500万元 单一来源 董事会备案",
+    "resolved": "500万元单一来源采购是否需要董事会备案",
+    "queries": [
+      "500万元单一来源采购是否需要董事会备案",
+      "单一来源采购 董事会备案 金额",
+      "500万 单一来源 审批权限 备案"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2707
+  },
+  "ecbdaf068d48b9769a172a45ad8729023920be809d8718fa80f8282b17326c83": {
+    "query": "化整为零 规避招标 责任",
+    "history": [],
+    "original": "化整为零 规避招标 责任",
+    "resolved": "化整为零规避招标应承担什么责任",
+    "queries": [
+      "化整为零规避招标应承担什么责任",
+      "化整为零 规避招标 责任",
+      "规避招标 处罚 法律责任"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3284
+  },
+  "604c95f6b5410d83625964b575426b4f27c6028e48e9811a7435734df24c1ab1": {
+    "query": "办公用品一批 发票 明细",
+    "history": [],
+    "original": "办公用品一批 发票 明细",
+    "resolved": "办公用品一批采购的发票明细要求",
+    "queries": [
+      "办公用品一批采购的发票明细要求",
+      "办公用品 发票 明细清单",
+      "办公用品采购 发票 要求"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3104
+  },
+  "09c8c9fdeade31fec330e8033fdb8921390ffca4547c591d6bea81a17fd707b3": {
+    "query": "月结90日 设备类 付款账期",
+    "history": [],
+    "original": "月结90日 设备类 付款账期",
+    "resolved": "设备类采购月结90日的付款账期规定",
+    "queries": [
+      "设备类采购月结90日的付款账期规定",
+      "设备采购 月结90天 付款账期",
+      "设备类合同 账期 月结 付款周期"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 6344
+  },
+  "c50203d45a6537aab5a4105d177dbae8987e3ae58251de8287b8389ca2838bdc": {
+    "query": "4小时响应 24小时送达 联合储备",
+    "history": [],
+    "original": "4小时响应 24小时送达 联合储备",
+    "resolved": "联合储备物资4小时响应24小时送达的要求出自哪项制度",
+    "queries": [
+      "联合储备物资4小时响应24小时送达的要求出自哪项制度",
+      "联合储备 4小时响应 24小时送达",
+      "应急物资联合储备 响应时限 送达时效"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 6706
+  },
+  "c005bdf95f5eb154f90f1f511e2122ab376725040a3f17084d8402701b955977": {
+    "query": "那它需要几名专家论证",
+    "history": [
+      [
+        "user",
+        "我们准备单一来源采购一台进口破碎机"
+      ],
+      [
+        "assistant",
+        "单一来源采购需要先做唯一性论证并公示。"
+      ]
+    ],
+    "original": "那它需要几名专家论证",
+    "resolved": "单一来源采购进口破碎机需要几名专家论证",
+    "queries": [
+      "单一来源采购进口破碎机需要几名专家论证",
+      "单一来源 专家论证 人数",
+      "唯一性论证 专家 人数"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 5208
+  },
+  "2f243cf4ee4c846120d02c023966874687b0e7335962731bc8b777472ba51699": {
+    "query": "这种情况保证金什么时候退",
+    "history": [
+      [
+        "user",
+        "我们收了一家供应商的履约保证金"
+      ],
+      [
+        "assistant",
+        "履约保证金按合同金额5%收取，最高50万元。"
+      ]
+    ],
+    "original": "这种情况保证金什么时候退",
+    "resolved": "供应商的履约保证金什么时候退还",
+    "queries": [
+      "供应商的履约保证金什么时候退还",
+      "履约保证金 退还 时间节点",
+      "履约保证金 退还条件 合同履行完毕"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2434
+  },
+  "50a0c6f55ba6f475348efd5771c56485933a298671f3815b33149395689d7b7e": {
+    "query": "那超过10%怎么办",
+    "history": [
+      [
+        "user",
+        "原合同金额100万，现在要增加8万"
+      ],
+      [
+        "assistant",
+        "变更金额不超过原合同金额10%的，由原审批层级审批。"
+      ]
+    ],
+    "original": "那超过10%怎么办",
+    "resolved": "合同变更金额超过原合同金额10%时如何审批",
+    "queries": [
+      "合同变更金额超过原合同金额10%时如何审批",
+      "合同变更 超过10% 审批层级",
+      "合同增补 金额超原合同10% 审批"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4783
+  },
+  "dac7b25777b8f130dfd61d26c105393f051cb34c32138b589235085b68a02d9e": {
+    "query": "上述供应商还能接新订单吗",
+    "history": [
+      [
+        "user",
+        "我们有一家供应商年度评分只有65分"
+      ],
+      [
+        "assistant",
+        "60分至74分属于C级限制供应商。"
+      ]
+    ],
+    "original": "上述供应商还能接新订单吗",
+    "resolved": "年度评分65分的C级限制供应商还能承接新订单吗",
+    "queries": [
+      "年度评分65分的C级限制供应商还能承接新订单吗",
+      "C级限制供应商 能否接新订单",
+      "限制供应商 下单 业务限制"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 5251
+  },
+  "8637ac4b96ff56fc3792e0f0863c89e3d8f9a660dba25ded487af11904fe8dd3": {
+    "query": "这种情形要公示几天",
+    "history": [
+      [
+        "user",
+        "设备原厂说只有他们能提供后续扩容模块"
+      ],
+      [
+        "assistant",
+        "这属于只能从唯一供应商处采购的情形。"
+      ]
+    ],
+    "original": "这种情形要公示几天",
+    "resolved": "设备扩容模块只能由原厂提供时，单一来源采购公示需要几天",
+    "queries": [
+      "设备扩容模块只能由原厂提供时，单一来源采购公示需要几天",
+      "单一来源采购 公示 天数",
+      "原厂唯一供货 单一来源 公示期"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2980
+  },
+  "97682972a4fd812145988cc2f11cc65109aaab8d7587f77a97e736ce70d0e84b": {
+    "query": "那预付款比例能提高吗",
+    "history": [
+      [
+        "user",
+        "这台设备制造周期要8个月，供应商要求先付40%"
+      ],
+      [
+        "assistant",
+        "预付款一般不超过合同金额的30%。"
+      ]
+    ],
+    "original": "那预付款比例能提高吗",
+    "resolved": "设备采购预付款比例能否提高（超过30%）",
+    "queries": [
+      "设备采购预付款比例能否提高（超过30%）",
+      "预付款比例 提高 超过30%",
+      "采购预付款 比例上限 调整"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3840
+  },
+  "b21bb685d59d668b5c08a3fece60be386bd8dfc05786dfb47574c29846cfa24a": {
+    "query": "它的账期最长可以多久",
+    "history": [
+      [
+        "user",
+        "这家是A级战略供应商，想谈付款条件"
+      ],
+      [
+        "assistant",
+        "A级供应商可以申请缩短账期，但要以合同约定为准。"
+      ]
+    ],
+    "original": "它的账期最长可以多久",
+    "resolved": "A级战略供应商的付款账期最长可以多久",
+    "queries": [
+      "A级战略供应商的付款账期最长可以多久",
+      "A级战略供应商 账期 最长",
+      "战略供应商 付款条件 账期"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4715
+  },
+  "36d4c1f835a156aa6c10e30210481d465361378c178437bf6db48715da26f86b": {
+    "query": "刚才说的金额由谁审批",
+    "history": [
+      [
+        "user",
+        "我们准备签一份含税120万元的采购合同"
+      ],
+      [
+        "assistant",
+        "合同审批按含税金额分级。"
+      ]
+    ],
+    "original": "刚才说的金额由谁审批",
+    "resolved": "含税120万元的采购合同金额由谁审批",
+    "queries": [
+      "含税120万元的采购合同金额由谁审批",
+      "120万元 采购合同 审批权限",
+      "含税金额 合同审批 层级"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3108
+  },
+  "c63b3201bca2b75e6b9ca6886fde2fc983f8d1fdfffd39a86141c27441619f6b": {
+    "query": "那如果只有两家响应呢",
+    "history": [
+      [
+        "user",
+        "这次采用邀请招标，邀请了4家供应商"
+      ],
+      [
+        "assistant",
+        "邀请招标的邀请对象不得少于3家。"
+      ]
+    ],
+    "original": "那如果只有两家响应呢",
+    "resolved": "邀请招标只有两家供应商响应时如何处理",
+    "queries": [
+      "邀请招标只有两家供应商响应时如何处理",
+      "邀请招标 响应供应商 不足三家 处理",
+      "邀请招标 只有两家响应 开标"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4463
+  },
+  "cf11f266896b49c4d4f910dffbf778a14659fe93b7d2668fa38833adbfbbab4e": {
+    "query": "这些档案要保存多久",
+    "history": [
+      [
+        "user",
+        "我们把招标公告、投标文件和评标报告都归档了"
+      ],
+      [
+        "assistant",
+        "这些都是采购档案的归档范围。"
+      ]
+    ],
+    "original": "这些档案要保存多久",
+    "resolved": "招标采购档案要保存多久",
+    "queries": [
+      "招标采购档案要保存多久",
+      "采购档案 保存期限",
+      "招投标文件 归档 保管年限"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2729
+  },
+  "11a427aa23a15f4dadc7d6bdf5e931995a3c74b4094c95461ca34ac5d30794d3": {
+    "query": "它多久内要补办手续",
+    "history": [
+      [
+        "user",
+        "关键设备突然停机，我们直接联系供应商买了备件"
+      ],
+      [
+        "assistant",
+        "这属于紧急采购情形。"
+      ]
+    ],
+    "original": "它多久内要补办手续",
+    "resolved": "紧急采购备件后多久内要补办采购手续",
+    "queries": [
+      "紧急采购备件后多久内要补办采购手续",
+      "紧急采购 补办手续 期限",
+      "应急采购 事后补办 时限"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4939
+  },
+  "7e2646887db58cefe8695a6e402030d6525e1ac2668b45b23c9eb6c37bd95e30": {
+    "query": "那整改期限一般多久",
+    "history": [
+      [
+        "user",
+        "现场考察发现供应商计量器具没有校准"
+      ],
+      [
+        "assistant",
+        "考察结论可以是限期整改。"
+      ]
+    ],
+    "original": "那整改期限一般多久",
+    "resolved": "供应商计量器具未校准被要求现场整改的期限一般多久",
+    "queries": [
+      "供应商计量器具未校准被要求现场整改的期限一般多久",
+      "计量器具 未校准 整改期限",
+      "现场考察 限期整改 天数"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4904
+  },
+  "6a88ac33b7beef1d305a30efa991637180702092ea92fb6a3ea565be200028ae": {
+    "query": "超过这个比例还能继续吗",
+    "history": [
+      [
+        "user",
+        "框架协议年度执行率只有55%"
+      ],
+      [
+        "assistant",
+        "执行率低于60%的应分析原因。"
+      ]
+    ],
+    "original": "超过这个比例还能继续吗",
+    "resolved": "框架协议年度执行率超过规定比例（如55%）后还能否继续执行",
+    "queries": [
+      "框架协议年度执行率超过规定比例（如55%）后还能否继续执行",
+      "框架协议 执行率 继续执行",
+      "框架协议 年度执行率 超过比例"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 7763
+  },
+  "0b2230e0c8c211ae2c3111c504956e63b548aae26207a080596c2b3717ef023d": {
+    "query": "这种情况需要申报吗",
+    "history": [
+      [
+        "user",
+        "我哥哥在一家潜在供应商担任技术顾问"
+      ],
+      [
+        "assistant",
+        "采购人员与供应商存在亲属关系时需要关注利益冲突。"
+      ]
+    ],
+    "original": "这种情况需要申报吗",
+    "resolved": "采购人员的亲属在潜在供应商担任技术顾问是否需要申报利益冲突",
+    "queries": [
+      "采购人员的亲属在潜在供应商担任技术顾问是否需要申报利益冲突",
+      "采购人员 利益冲突 亲属 申报",
+      "供应商 关联关系 回避 申报要求"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3914
+  },
+  "49ce78ca02a7a77df805d79f9b8b681098f861f53cdf5e14b9cf8240285375c6": {
+    "query": "那发票丢了怎么办",
+    "history": [
+      [
+        "user",
+        "有一张专票还没认证就找不到了"
+      ],
+      [
+        "assistant",
+        "增值税专用发票需要在三单匹配后认证。"
+      ]
+    ],
+    "original": "那发票丢了怎么办",
+    "resolved": "增值税专用发票丢失未认证怎么处理",
+    "queries": [
+      "增值税专用发票丢失未认证怎么处理",
+      "增值税专用发票 丢失 未认证 处理",
+      "专票 丢失 补救 认证 抵扣"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4863
+  },
+  "2f29a16cb0e2b4f2ae84e8c05dda07446ea451f3a57cfcc104eac03cf4ffb0cd": {
+    "query": "120万元合同约定40%预付款，需要哪些审批和会签",
+    "history": [],
+    "original": "120万元合同约定40%预付款，需要哪些审批和会签",
+    "resolved": "120万元合同约定40%预付款需要哪些审批和会签",
+    "queries": [
+      "120万元合同约定40%预付款需要哪些审批和会签",
+      "预付款比例40% 合同审批 会签",
+      "大额合同 预付款 审批流程 会签部门"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3879
+  },
+  "6666f76b920c567937eb8561a5e1b748f25884e7659e3b0cce153d29712ff83b": {
+    "query": "预算260万元但只有两家潜在投标人，能否邀请招标",
+    "history": [],
+    "original": "预算260万元但只有两家潜在投标人，能否邀请招标",
+    "resolved": "预算260万元的采购项目只有两家潜在投标人能否采用邀请招标方式",
+    "queries": [
+      "预算260万元的采购项目只有两家潜在投标人能否采用邀请招标方式",
+      "邀请招标 两家潜在投标人 可行性",
+      "公开招标 投标人少于三家 转邀请招标"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3855
+  },
+  "e048d812d7ca6034680384040ba7cc11c6dc35de8b1b3670a2c00f4977bf529b": {
+    "query": "C级供应商发生质量问题，新订单和索赔分别怎么处理",
+    "history": [],
+    "original": "C级供应商发生质量问题，新订单和索赔分别怎么处理",
+    "resolved": "C级供应商发生质量问题时，新订单和索赔分别如何处理",
+    "queries": [
+      "C级供应商发生质量问题时，新订单和索赔分别如何处理",
+      "C级供应商 质量问题 处理",
+      "C级供应商 新订单 管控"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2969
+  },
+  "7877ca4bb81ad6765ad71313639552c13a690bf1da8b1e7da4a071e7b95a51dd": {
+    "query": "紧急采购60万元备件，审批和补办时限怎么规定",
+    "history": [],
+    "original": "紧急采购60万元备件，审批和补办时限怎么规定",
+    "resolved": "紧急采购60万元备件的审批权限和补办时限如何规定",
+    "queries": [
+      "紧急采购60万元备件的审批权限和补办时限如何规定",
+      "紧急采购 审批 权限 补办 时限",
+      "应急采购 备件 金额 审批程序 补办手续"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3791
+  },
+  "face259787d5ccf29dfd0435d53c58066fdaf33e16c2c0838c09d9e7a25a374f": {
+    "query": "框架协议到期续签是否要看供应商绩效",
+    "history": [],
+    "original": "框架协议到期续签是否要看供应商绩效",
+    "resolved": "框架协议到期续签是否需要评估供应商绩效",
+    "queries": [
+      "框架协议到期续签是否需要评估供应商绩效",
+      "框架协议 续签 供应商绩效 考核",
+      "框架协议 到期 续签 条件 绩效评价"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4470
+  },
+  "19a984db2dab79243b294c353569902b4cf3a2505ecc16c97d46171a24088a3f": {
+    "query": "进口设备到货验收和质保金退还分别有什么要求",
+    "history": [],
+    "original": "进口设备到货验收和质保金退还分别有什么要求",
+    "resolved": "进口设备到货验收的要求以及质保金退还的条件和流程是什么",
+    "queries": [
+      "进口设备到货验收的要求以及质保金退还的条件和流程是什么",
+      "进口设备 到货验收 要求",
+      "质保金 退还 条件 流程"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2113
+  },
+  "4ef69e6d23081e49e7a8b8e0a52a9a3f1196e36996d09370da0232aca4cc565f": {
+    "query": "单一来源采购预算520万元，论证公示和合同审批怎么做",
+    "history": [],
+    "original": "单一来源采购预算520万元，论证公示和合同审批怎么做",
+    "resolved": "预算520万元的单一来源采购，专家论证、公示和合同审批如何办理",
+    "queries": [
+      "预算520万元的单一来源采购，专家论证、公示和合同审批如何办理",
+      "单一来源采购 专家论证 公示 要求",
+      "单一来源采购 合同审批 流程 预算金额"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3588
+  },
+  "2984d1d72e272bfea23466689d065d9e74bbad57bbc5e0a1d2fa01a429075740": {
+    "query": "账面价值20万元的废旧设备处置要拍卖吗，收入如何管理",
+    "history": [],
+    "original": "账面价值20万元的废旧设备处置要拍卖吗，收入如何管理",
+    "resolved": "账面价值20万元的废旧设备处置是否需要拍卖，处置收入如何管理",
+    "queries": [
+      "账面价值20万元的废旧设备处置是否需要拍卖，处置收入如何管理",
+      "废旧设备 处置 拍卖 要求",
+      "固定资产报废处置 收入 管理"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4314
+  },
+  "df44bc2f4daa70c5f3e41eb0a4804e9e5036e97ffbf062709446c9669be11237": {
+    "query": "发票三单不一致且暂估超过60天，财务应如何处理",
+    "history": [],
+    "original": "发票三单不一致且暂估超过60天，财务应如何处理",
+    "resolved": "发票与订单、验收单三单不一致且暂估超过60天时财务应如何处理",
+    "queries": [
+      "发票与订单、验收单三单不一致且暂估超过60天时财务应如何处理",
+      "三单不符 暂估入账 超期 处理",
+      "发票 订单 验收单 不一致 财务 暂估60天"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3836
+  },
+  "010f23c75fb1532e25527aac643dd45f2b00d70283495e1bf18346e7267226a2": {
+    "query": "未申报亲属在供应商任职又参与评标，会有什么后果",
+    "history": [],
+    "original": "未申报亲属在供应商任职又参与评标，会有什么后果",
+    "resolved": "未申报亲属在供应商任职又参与评标会有什么后果",
+    "queries": [
+      "未申报亲属在供应商任职又参与评标会有什么后果",
+      "利害关系人 未回避 评标 后果",
+      "投标人近亲属 任职 未申报 回避 处罚"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3804
+  },
+  "1a3ab9fe08aad7be3a60e7077c3a3afe74d1565a0181e6bc8f692ef0edc1449b": {
+    "query": "审计发现问题的整改期限是多久",
+    "history": [],
+    "original": "审计发现问题的整改期限是多久",
+    "resolved": "审计发现问题的整改期限是多久",
+    "queries": [
+      "审计发现问题的整改期限是多久",
+      "审计发现问题 整改期限",
+      "审计整改 完成时限 要求"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2768
+  },
+  "1f41c00275114ea780878218dfc6f5c4b208fc6c51043d56d4f0d5f6409b73ac": {
+    "query": "年度采购计划最晚什么时候提交",
+    "history": [],
+    "original": "年度采购计划最晚什么时候提交",
+    "resolved": "年度采购计划最晚提交时间",
+    "queries": [
+      "年度采购计划最晚提交时间",
+      "年度采购计划 提交截止时间",
+      "年度采购计划编报 上报时限"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2758
+  },
+  "e56f98ba505c0705604cd8c931f95afd10045ce7dcef60eb72d8d2dea6a78c3a": {
+    "query": "采购申请批准后还能改技术规格吗",
+    "history": [],
+    "original": "采购申请批准后还能改技术规格吗",
+    "resolved": "采购申请批准后能否修改技术规格",
+    "queries": [
+      "采购申请批准后能否修改技术规格",
+      "采购申请 批准后 变更 技术规格",
+      "已审批采购需求 技术参数 修改"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2819
+  },
+  "233166a575f94f7a3a89cebbd04a9552f63d1d4d3c2bdf9bac5e913fb62d6bf2": {
+    "query": "进口物资到港后多久完成报关",
+    "history": [],
+    "original": "进口物资到港后多久完成报关",
+    "resolved": "进口物资到港后需要多久完成报关",
+    "queries": [
+      "进口物资到港后需要多久完成报关",
+      "进口物资 到港 报关 时限",
+      "进口货物 报关 完成 时间"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 4007
+  },
+  "74ed5505c8d574ca82902085fdc7ef734d835391f9ff267c391b109b3806a5a4": {
+    "query": "废旧物资账面价值超过多少要走公开拍卖",
+    "history": [],
+    "original": "废旧物资账面价值超过多少要走公开拍卖",
+    "resolved": "废旧物资账面价值超过多少金额需要公开拍卖",
+    "queries": [
+      "废旧物资账面价值超过多少金额需要公开拍卖",
+      "废旧物资 公开拍卖 账面价值 标准",
+      "报废物资处置 公开拍卖 金额门槛"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3711
+  },
+  "9ed303acb19ab231cee38c72eb5f5713814eb0b96c30d8ec262af43b9fa43f08": {
+    "query": "联合储备备件紧急调用多久送达",
+    "history": [],
+    "original": "联合储备备件紧急调用多久送达",
+    "resolved": "联合储备备件紧急调用的送达时限是多久",
+    "queries": [
+      "联合储备备件紧急调用的送达时限是多久",
+      "联合储备 备件 紧急调用 送达时限",
+      "备件 联合储备 紧急调拨 响应时间"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3553
+  },
+  "443a0ce06e4a0bfd54e24b1e21484104f0fe7888a7418e541dc7d95cca2faef7": {
+    "query": "采购申请可以由别人代为提交吗",
+    "history": [],
+    "original": "采购申请可以由别人代为提交吗",
+    "resolved": "采购申请能否由他人代为提交",
+    "queries": [
+      "采购申请能否由他人代为提交",
+      "采购申请 代为提交",
+      "代提交采购申请 授权"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2633
+  },
+  "0ec321896c052a2bd49aec1c0213b78e0e06c933ee40d1b2f03508c6b30de577": {
+    "query": "登录令牌有效期几个小时",
+    "history": [],
+    "original": "登录令牌有效期几个小时",
+    "resolved": "登录令牌的有效期是几个小时",
+    "queries": [
+      "登录令牌的有效期是几个小时",
+      "登录令牌 有效期 小时",
+      "登录token 有效时长"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 2832
+  },
+  "224aec459c40f619bad87c6ccbaa0be1598dfa3ebf516101900ba1be19c2d522": {
+    "query": "供应商停用后还能继续报价吗",
+    "history": [],
+    "original": "供应商停用后还能继续报价吗",
+    "resolved": "供应商被停用后是否还能继续参与报价",
+    "queries": [
+      "供应商被停用后是否还能继续参与报价",
+      "供应商停用 能否报价",
+      "黑名单 停用供应商 投标资格"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3740
+  },
+  "1db092b4c4e6315fe65c7ed86a49c52b54a6c9a1d4aa0f84b0c3ef75a3461cf4": {
+    "query": "同一采购订单可以重复入库吗",
+    "history": [],
+    "original": "同一采购订单可以重复入库吗",
+    "resolved": "同一采购订单是否可以重复入库",
+    "queries": [
+      "同一采购订单是否可以重复入库",
+      "采购订单 重复入库 是否允许",
+      "同一订单 多次入库 规则"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3670
+  },
+  "cf9e145b1d29d3cd95f49eef3e994101cda86ea0e34d7dc0c1a432e8de7f6055": {
+    "query": "发现串通投标后投标保证金怎么处理",
+    "history": [],
+    "original": "发现串通投标后投标保证金怎么处理",
+    "resolved": "发现串通投标后投标保证金如何处理",
+    "queries": [
+      "发现串通投标后投标保证金如何处理",
+      "串通投标 投标保证金 没收处理",
+      "投标人串通投标 保证金 没收 不退还"
+    ],
+    "used_llm": true,
+    "model": "custom/mimo-v2.6-flash",
+    "error": "",
+    "elapsed_ms": 3103
+  }
+}

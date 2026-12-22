@@ -1,0 +1,629 @@
+# RAG 检索评测集：80 条查询，覆盖单轮语义、关键词/型号、多轮指代和跨文档。
+# gold.contains 在评测时解析为包含该短语的片段；未提供 contains 时按整篇文档标注相关片段。
+# reference_answer 仅用于答案正确率的 LLM-as-Judge 对比，缺失表示该题不参与答案评测。
+queries:
+  - id: q001
+    category: single_turn
+    query: 供应商准入评分达到多少分才算合格
+    gold:
+      - doc: d01
+        contains: 评分达到70分方可准入
+    reference_answer: 总分100分，达到70分方可准入；60至69分为观察供应商，低于60分不得准入。
+  - id: q002
+    category: single_turn
+    query: 新供应商现场考察至少需要几个人参加
+    gold:
+      - doc: d02
+        contains: 考察组不少于2人
+    reference_answer: 考察组不少于2人，由采购、技术或质量人员组成，至少1人具备相关专业背景。
+  - id: q003
+    category: single_turn
+    query: 年度绩效90分以上属于哪一级供应商
+    gold:
+      - doc: d03
+        contains: 90分及以上为A级战略供应商
+    reference_answer: 90分及以上为A级战略供应商，可优先参与框架协议和联合储备。
+  - id: q004
+    category: single_turn
+    query: 供应商被列入黑名单一般多长时间
+    gold:
+      - doc: d04
+        contains: 黑名单期限一般为三年
+    reference_answer: 黑名单期限一般为三年，情节特别严重的可永久禁入，并在集团范围内共享。
+  - id: q005
+    category: single_turn
+    query: 单项采购预算达到多少必须公开招标
+    gold:
+      - doc: d05
+        contains: 单项采购预算达到200万元人民币以上
+    reference_answer: 单项预算达到200万元以上，或同一标的年度累计达到300万元以上，应当公开招标。
+  - id: q006
+    category: single_turn
+    query: 邀请招标至少要邀请几家供应商
+    gold:
+      - doc: d06
+        contains: 邀请对象不得少于3家
+    reference_answer: 邀请对象不得少于3家，且应具备相应资质和业绩。
+  - id: q007
+    category: single_turn
+    query: 询比价采购至少向几家供应商发询价书
+    gold:
+      - doc: d07
+        contains: 不少于3家合格供应商
+    reference_answer: 应向不少于3家合格供应商发出询价书，报价截止时间一般不少于5个工作日。
+  - id: q008
+    category: single_turn
+    query: 竞争性谈判一般进行几轮报价
+    gold:
+      - doc: d08
+        contains: 谈判一般进行两轮
+    reference_answer: 谈判一般进行两轮，第一轮明确技术方案和商务条件，第二轮提交最终报价。
+  - id: q009
+    category: single_turn
+    query: 单一来源采购需要公示几个工作日
+    gold:
+      - doc: d09
+        contains: 公示不少于5个工作日
+    reference_answer: 应在公司内网公示不少于5个工作日，公示无异议后报总经理审批。
+  - id: q010
+    category: single_turn
+    query: 评标委员会中技术经济专家占多少比例
+    gold:
+      - doc: d10
+        contains: 不得少于成员总数的三分之二
+    reference_answer: 评标委员会由5人以上单数组成，技术、经济专家不得少于成员总数的三分之二。
+  - id: q011
+    category: single_turn
+    query: 发现串通投标后投标保证金怎么处理
+    gold:
+      - doc: d11
+        contains: 投标保证金不予退还
+    reference_answer: 投标保证金不予退还，并列入供应商黑名单，三年内不得参与公司采购活动。
+  - id: q012
+    category: single_turn
+    query: 200万元以上的采购合同由谁审批
+    gold:
+      - doc: d12
+        contains: 200万元以上由总经理办公会审议后报董事会审批
+    reference_answer: 200万元以上由总经理办公会审议后报董事会审批。
+  - id: q013
+    category: single_turn
+    query: 采购合同会签需要在几个工作日内完成
+    gold:
+      - doc: d13
+        contains: 3个工作日内完成审核
+    reference_answer: 各部门应在收到合同文本后3个工作日内完成审核，逾期未反馈视为无异议。
+  - id: q014
+    category: single_turn
+    query: 合同变更金额超过30%应如何处理
+    gold:
+      - doc: d14
+        contains: 超过30%的，原则上应重新采购
+    reference_answer: 变更超过10%应重新履行合同审批程序，超过30%原则上应重新采购。
+  - id: q015
+    category: single_turn
+    query: 履约保证金最高收取多少
+    gold:
+      - doc: d15
+        contains: 最高不超过50万元
+    reference_answer: 按合同金额5%收取，最高不超过50万元；验收合格后30日内退还。
+  - id: q016
+    category: single_turn
+    query: 10万元以下的计划外采购由谁审批
+    gold:
+      - doc: d16
+        contains: 计划外采购金额在10万元以下的，由采购总监审批
+    reference_answer: 计划外采购10万元以下由采购总监审批，10万至50万由分管副总经理审批。
+  - id: q017
+    category: single_turn
+    query: 紧急采购实施后多久补办审批手续
+    gold:
+      - doc: d17
+        contains: 48小时内补办采购申请
+    reference_answer: 紧急采购实施后48小时内补办采购申请、审批和合同手续。
+  - id: q018
+    category: single_turn
+    query: 框架协议有效期最长可以签几年
+    gold:
+      - doc: d18
+        contains: 最长不超过2年
+    reference_answer: 框架协议有效期一般为1年，最长不超过2年，到期应重新采购。
+  - id: q019
+    category: single_turn
+    query: 电子商城采购单笔金额上限是多少
+    gold:
+      - doc: d19
+        contains: 单笔金额5万元以下的
+    reference_answer: 目录内物资单笔5万元以下应优先通过电子商城采购，超过5万元不得拆单规避。
+  - id: q020
+    category: single_turn
+    query: 物资到货后多久通知需求部门验收
+    gold:
+      - doc: d20
+        contains: 3个工作日内通知需求部门验收
+    reference_answer: 仓库应在到货后3个工作日内通知需求部门验收，验收实行双人签字。
+  - id: q021
+    category: single_turn
+    query: 发现质量问题后多少天内提交书面异议
+    gold:
+      - doc: d21
+        contains: 7个工作日内向采购部提交书面质量异议
+    reference_answer: 应在7个工作日内提交书面质量异议，供应商应在5个工作日内答复。
+  - id: q022
+    category: single_turn
+    query: 暂估入库后多久必须取得发票
+    gold:
+      - doc: d22
+        contains: 30日内取得发票
+    reference_answer: 暂估入库应在30日内取得发票，超过60日未取得发票的暂停向该供应商付款。
+  - id: q023
+    category: single_turn
+    query: 增值税专用发票多久内需要认证
+    gold:
+      - doc: d23
+        contains: 360日内认证
+    reference_answer: 增值税专用发票应在开具之日起360日内认证。
+  - id: q024
+    category: single_turn
+    query: 采购付款的标准账期是多久
+    gold:
+      - doc: d24
+        contains: 采购付款账期原则上为月结30日
+    reference_answer: 原则上为月结30日，战略供应商可延长至60日，设备类合同可约定90日。
+  - id: q025
+    category: single_turn
+    query: 预付款一般不能超过合同金额的多少
+    gold:
+      - doc: d25
+        contains: 不超过合同金额的30%
+    reference_answer: 预付款一般不超过合同金额30%，制造周期超过6个月经批准可提高至50%。
+  - id: q026
+    category: single_turn
+    query: 质保金在验收后多久退还
+    gold:
+      - doc: d26
+        contains: 15个工作日内支付
+    reference_answer: 质保期满且无质量问题，会签完成后15个工作日内支付质保金。
+  - id: q027
+    category: single_turn
+    query: 采购档案一般保存多少年
+    gold:
+      - doc: d27
+        contains: 保存期限不少于10年
+    reference_answer: 采购档案保存期限不少于10年，重大设备、工程和土地资产为30年。
+  - id: q028
+    category: single_turn
+    query: 采购档案借出最长可以几天归还
+    gold:
+      - doc: d28
+        contains: 最长不超过5个工作日
+    reference_answer: 档案一般不得带出，确需带出的最长不超过5个工作日。
+  - id: q029
+    category: single_turn
+    query: 收受供应商礼品价值超过多少需要申报
+    gold:
+      - doc: d29
+        contains: 价值超过200元的应在3个工作日内向合规部申报
+    reference_answer: 无法拒收且价值超过200元的礼品，应在3个工作日内向合规部申报并登记上交。
+  - id: q030
+    category: single_turn
+    query: 哪些亲属在供应商任职需要申报利益冲突
+    gold:
+      - doc: d30
+        contains: 配偶、父母、子女、兄弟姐妹在供应商处任职
+    reference_answer: 本人及配偶、父母、子女、兄弟姐妹在供应商任职、持股或担任顾问的均应申报。
+  - id: q031
+    category: keyword
+    query: 三单匹配 订单 入库单 发票
+    gold:
+      - doc: d23
+        contains: 订单号、物料编码、数量、单价和金额应一致
+  - id: q032
+    category: keyword
+    query: 月结60日 战略供应商 账期
+    gold:
+      - doc: d24
+        contains: 战略供应商可延长至月结60日
+  - id: q033
+    category: keyword
+    query: 5% 履约保证金 50万 上限
+    gold:
+      - doc: d15
+        contains: 按合同金额的5%收取，最高不超过50万元
+  - id: q034
+    category: keyword
+    query: 200万元 300万元 公开招标
+    gold:
+      - doc: d05
+        contains: 年度累计预算达到300万元以上的
+  - id: q035
+    category: keyword
+    query: 40% 预付款 银行保函 审批
+    gold:
+      - doc: d25
+        contains: 供应商应提供等额银行保函或履约担保
+  - id: q036
+    category: keyword
+    query: 48小时 紧急采购 补办
+    gold:
+      - doc: d17
+        contains: 48小时内补办采购申请
+  - id: q037
+    category: keyword
+    query: A级 战略供应商 90分 框架协议
+    gold:
+      - doc: d03
+        contains: A级供应商可优先参与框架协议和联合储备
+  - id: q038
+    category: keyword
+    query: 360日 增值税专用发票 认证
+    gold:
+      - doc: d23
+        contains: 360日内认证
+  - id: q039
+    category: keyword
+    query: 10年 30年 采购档案 保存期限
+    gold:
+      - doc: d27
+        contains: 重大设备、工程和土地资产的，保存期限为30年
+  - id: q040
+    category: keyword
+    query: 30% 抽查比例 采购审计
+    gold:
+      - doc: d31
+        contains: 抽查比例不低于年度采购订单数量的30%
+  - id: q041
+    category: keyword
+    query: 500万元 单一来源 董事会备案
+    gold:
+      - doc: d09
+        contains: 预算超过500万元的，还应报董事会备案
+  - id: q042
+    category: keyword
+    query: 化整为零 规避招标 责任
+    gold:
+      - doc: d05
+        contains: 化整为零规避招标的
+  - id: q043
+    category: keyword
+    query: 办公用品一批 发票 明细
+    gold:
+      - doc: d19
+        contains: 办公用品一批
+  - id: q044
+    category: keyword
+    query: 月结90日 设备类 付款账期
+    gold:
+      - doc: d24
+        contains: 设备类合同可约定月结90日
+  - id: q045
+    category: keyword
+    query: 4小时响应 24小时送达 联合储备
+    gold:
+      - doc: d36
+        contains: 4小时内响应，24小时内送达
+  - id: q046
+    category: multi_turn
+    query: 那它需要几名专家论证
+    history:
+      - role: user
+        content: 我们准备单一来源采购一台进口破碎机
+      - role: assistant
+        content: 单一来源采购需要先做唯一性论证并公示。
+    gold:
+      - doc: d09
+        contains: 3名以上行业专家进行唯一性论证
+    reference_answer: 应组织3名以上行业专家进行唯一性论证，专家独立出具意见并签字。
+  - id: q047
+    category: multi_turn
+    query: 这种情况保证金什么时候退
+    history:
+      - role: user
+        content: 我们收了一家供应商的履约保证金
+      - role: assistant
+        content: 履约保证金按合同金额5%收取，最高50万元。
+    gold:
+      - doc: d15
+        contains: 验收完成后30日内退还保证金
+    reference_answer: 验收合格且无未决质量异议的，验收完成后30日内退还；违约可扣减。
+  - id: q048
+    category: multi_turn
+    query: 那超过10%怎么办
+    history:
+      - role: user
+        content: 原合同金额100万，现在要增加8万
+      - role: assistant
+        content: 变更金额不超过原合同金额10%的，由原审批层级审批。
+    gold:
+      - doc: d14
+        contains: 超过10%的，应重新履行合同审批程序
+    reference_answer: 变更超过10%应重新履行合同审批程序；超过30%原则上应重新采购。
+  - id: q049
+    category: multi_turn
+    query: 上述供应商还能接新订单吗
+    history:
+      - role: user
+        content: 我们有一家供应商年度评分只有65分
+      - role: assistant
+        content: 60分至74分属于C级限制供应商。
+    gold:
+      - doc: d03
+        contains: C级供应商新订单需采购经理审批
+    reference_answer: C级供应商新订单需采购经理审批；连续两个季度D级移出合格名录。
+  - id: q050
+    category: multi_turn
+    query: 这种情形要公示几天
+    history:
+      - role: user
+        content: 设备原厂说只有他们能提供后续扩容模块
+      - role: assistant
+        content: 这属于只能从唯一供应商处采购的情形。
+    gold:
+      - doc: d09
+        contains: 公示不少于5个工作日
+    reference_answer: 单一来源采购应在公司内网公示不少于5个工作日，无异议后报总经理审批。
+  - id: q051
+    category: multi_turn
+    query: 那预付款比例能提高吗
+    history:
+      - role: user
+        content: 这台设备制造周期要8个月，供应商要求先付40%
+      - role: assistant
+        content: 预付款一般不超过合同金额的30%。
+    gold:
+      - doc: d25
+        contains: 设备制造周期超过6个月的，经总经理批准可提高至50%
+    reference_answer: 制造周期超过6个月经总经理批准可提高至50%；预付款超10万元需银行保函。
+  - id: q052
+    category: multi_turn
+    query: 它的账期最长可以多久
+    history:
+      - role: user
+        content: 这家是A级战略供应商，想谈付款条件
+      - role: assistant
+        content: A级供应商可以申请缩短账期，但要以合同约定为准。
+    gold:
+      - doc: d24
+        contains: 战略供应商可延长至月结60日
+    reference_answer: 战略供应商账期可延长至月结60日，账期自发票校验通过之日起计算。
+  - id: q053
+    category: multi_turn
+    query: 刚才说的金额由谁审批
+    history:
+      - role: user
+        content: 我们准备签一份含税120万元的采购合同
+      - role: assistant
+        content: 合同审批按含税金额分级。
+    gold:
+      - doc: d12
+        contains: 50万元至200万元由总经理审批
+    reference_answer: 120万元合同由总经理审批；预付款超过30%还须法务部会签。
+  - id: q054
+    category: multi_turn
+    query: 那如果只有两家响应呢
+    history:
+      - role: user
+        content: 这次采用邀请招标，邀请了4家供应商
+      - role: assistant
+        content: 邀请招标的邀请对象不得少于3家。
+    gold:
+      - doc: d11
+        contains: 不足3家
+    reference_answer: 实质响应不足3家应废标；重新招标仍不足的，经批准可转竞争性谈判或询比价。
+  - id: q055
+    category: multi_turn
+    query: 这些档案要保存多久
+    history:
+      - role: user
+        content: 我们把招标公告、投标文件和评标报告都归档了
+      - role: assistant
+        content: 这些都是采购档案的归档范围。
+    gold:
+      - doc: d27
+        contains: 保存期限不少于10年
+    reference_answer: 采购档案保存不少于10年；重大设备、工程和土地资产保存30年。
+  - id: q056
+    category: multi_turn
+    query: 它多久内要补办手续
+    history:
+      - role: user
+        content: 关键设备突然停机，我们直接联系供应商买了备件
+      - role: assistant
+        content: 这属于紧急采购情形。
+    gold:
+      - doc: d17
+        contains: 48小时内补办采购申请
+  - id: q057
+    category: multi_turn
+    query: 那整改期限一般多久
+    history:
+      - role: user
+        content: 现场考察发现供应商计量器具没有校准
+      - role: assistant
+        content: 考察结论可以是限期整改。
+    gold:
+      - doc: d02
+        contains: 限期整改期限一般不超过30日
+  - id: q058
+    category: multi_turn
+    query: 超过这个比例还能继续吗
+    history:
+      - role: user
+        content: 框架协议年度执行率只有55%
+      - role: assistant
+        content: 执行率低于60%的应分析原因。
+    gold:
+      - doc: d18
+        contains: 执行率低于60%的应分析原因
+  - id: q059
+    category: multi_turn
+    query: 这种情况需要申报吗
+    history:
+      - role: user
+        content: 我哥哥在一家潜在供应商担任技术顾问
+      - role: assistant
+        content: 采购人员与供应商存在亲属关系时需要关注利益冲突。
+    gold:
+      - doc: d30
+        contains: 担任顾问的，应主动申报利益冲突
+  - id: q060
+    category: multi_turn
+    query: 那发票丢了怎么办
+    history:
+      - role: user
+        content: 有一张专票还没认证就找不到了
+      - role: assistant
+        content: 增值税专用发票需要在三单匹配后认证。
+    gold:
+      - doc: d23
+        contains: 发票丢失的
+  - id: q061
+    category: cross_doc
+    query: 120万元合同约定40%预付款，需要哪些审批和会签
+    gold:
+      - doc: d12
+        contains: 预付款超过30%、账期超过90日
+      - doc: d13
+        contains: 业务部门、财务部、法务部和合规部会签
+    reference_answer: 120万元合同由总经理审批；预付款40%须法务会签，并经业务、财务、法务、合规会签。
+  - id: q062
+    category: cross_doc
+    query: 预算260万元但只有两家潜在投标人，能否邀请招标
+    gold:
+      - doc: d05
+        contains: 单项采购预算达到200万元人民币以上
+      - doc: d06
+        contains: 邀请对象不得少于3家
+    reference_answer: 260万元达到公开招标标准；只有少量潜在投标人经批准可邀请招标，但邀请不得少于3家。
+  - id: q063
+    category: cross_doc
+    query: C级供应商发生质量问题，新订单和索赔分别怎么处理
+    gold:
+      - doc: d03
+        contains: C级供应商新订单需采购经理审批
+      - doc: d21
+        contains: 公司可按合同约定向供应商追偿直接损失
+    reference_answer: C级供应商新订单需采购经理审批；质量问题可要求换货或退货并追偿直接损失。
+  - id: q064
+    category: cross_doc
+    query: 紧急采购60万元备件，审批和补办时限怎么规定
+    gold:
+      - doc: d16
+        contains: 50万元以上报总经理审批
+      - doc: d17
+        contains: 48小时内补办采购申请
+    reference_answer: 紧急采购60万元应报总经理审批，并在实施后48小时内补办手续。
+  - id: q065
+    category: cross_doc
+    query: 框架协议到期续签是否要看供应商绩效
+    gold:
+      - doc: d18
+        contains: 到期应重新采购
+      - doc: d03
+        contains: 评价结果作为询价邀请、份额分配和账期谈判的依据
+    reference_answer: 框架协议到期应重新采购，供应商绩效作为份额分配和账期谈判依据。
+  - id: q066
+    category: cross_doc
+    query: 进口设备到货验收和质保金退还分别有什么要求
+    gold:
+      - doc: d34
+        contains: 开箱后7日内
+      - doc: d26
+        contains: 质保期自最终验收合格之日起计算
+    reference_answer: 进口设备开箱后7日内完成验收；质保期自最终验收起12个月，期满会签后15个工作日退质保金。
+  - id: q067
+    category: cross_doc
+    query: 单一来源采购预算520万元，论证公示和合同审批怎么做
+    gold:
+      - doc: d09
+        contains: 预算超过500万元的，还应报董事会备案
+      - doc: d12
+        contains: 200万元以上由总经理办公会审议后报董事会审批
+    reference_answer: 520万元单一来源须专家论证、公示5个工作日并报董事会备案；合同报董事会审批。
+  - id: q068
+    category: cross_doc
+    query: 账面价值20万元的废旧设备处置要拍卖吗，收入如何管理
+    gold:
+      - doc: d35
+        contains: 账面价值超过10万元的废旧物资
+      - doc: d35
+        contains: 处置收入应全额上缴公司账户
+    reference_answer: 账面价值超过10万元应公开拍卖或竞争性谈判；处置收入全额上缴公司账户。
+  - id: q069
+    category: cross_doc
+    query: 发票三单不一致且暂估超过60天，财务应如何处理
+    gold:
+      - doc: d23
+        contains: 三单不一致的，财务部不得发起付款
+      - doc: d22
+        contains: 超过60日未取得发票的
+    reference_answer: 三单不一致不得付款；暂估超过60日未取得发票的应暂停向该供应商付款。
+  - id: q070
+    category: cross_doc
+    query: 未申报亲属在供应商任职又参与评标，会有什么后果
+    gold:
+      - doc: d30
+        contains: 隐瞒不报的，给予警告以上处分
+      - doc: d31
+        contains: 移交纪检监察部门处理
+    reference_answer: 隐瞒利益冲突应给予警告以上处分；重大问题移交纪检监察部门处理。
+  - id: q071
+    category: single_turn
+    query: 审计发现问题的整改期限是多久
+    gold:
+      - doc: d31
+        contains: 30日内完成整改
+  - id: q072
+    category: single_turn
+    query: 年度采购计划最晚什么时候提交
+    gold:
+      - doc: d32
+        contains: 每年11月30日前提交下一年度采购计划
+  - id: q073
+    category: single_turn
+    query: 采购申请批准后还能改技术规格吗
+    gold:
+      - doc: d33
+        contains: 采购申请批准后，技术规格和商务条件即冻结
+  - id: q074
+    category: single_turn
+    query: 进口物资到港后多久完成报关
+    gold:
+      - doc: d34
+        contains: 应在14日内完成报关
+  - id: q075
+    category: single_turn
+    query: 废旧物资账面价值超过多少要走公开拍卖
+    gold:
+      - doc: d35
+        contains: 账面价值超过10万元的废旧物资
+  - id: q076
+    category: single_turn
+    query: 联合储备备件紧急调用多久送达
+    gold:
+      - doc: d36
+        contains: 4小时内响应，24小时内送达
+  - id: q077
+    category: single_turn
+    query: 采购申请可以由别人代为提交吗
+    gold:
+      - doc: kb-01
+        contains: 申请人只能提交本人的采购申请
+  - id: q078
+    category: single_turn
+    query: 登录令牌有效期几个小时
+    gold:
+      - doc: kb-02
+        contains: 有效期 8 小时
+  - id: q079
+    category: single_turn
+    query: 供应商停用后还能继续报价吗
+    gold:
+      - doc: kb-03
+        contains: 供应商停用后不再接受新的报价
+  - id: q080
+    category: single_turn
+    query: 同一采购订单可以重复入库吗
+    gold:
+      - doc: kb-04
+        contains: 同一订单只能成功入库一次
