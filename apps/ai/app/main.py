@@ -68,7 +68,7 @@ app = FastAPI(title="采购协同 AI", version=get_settings().version, lifespan=
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[origin.strip() for origin in get_settings().cors_origins.split(",")],
-    allow_methods=["GET", "POST", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Content-Type", "Authorization"],
 )
 app.include_router(router)

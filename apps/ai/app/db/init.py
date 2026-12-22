@@ -57,6 +57,287 @@ def initialize() -> None:
                 """)
         except Exception:
             print("警告：pg_trgm 不可用，词法召回将回退为纯向量检索")
+
+        # 文档治理字段全部带兼容默认值：旧库首次升级时既有文档自动成为全员可见的已发布文档。
+        connection.execute("""
+            ALTER TABLE ai.documents
+            ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'published'
+        """)
+        connection.execute("""
+            ALTER TABLE ai.documents
+            ADD COLUMN IF NOT EXISTS review_decision text NOT NULL DEFAULT ''
+        """)
+        connection.execute("""
+            ALTER TABLE ai.documents
+            ADD COLUMN IF NOT EXISTS visibility_scope text NOT NULL DEFAULT 'all'
+        """)
+        connection.execute("""
+            ALTER TABLE ai.documents
+            ADD COLUMN IF NOT EXISTS visibility_roles text[] NOT NULL DEFAULT '{}'
+        """)
+        connection.execute("""
+            ALTER TABLE ai.documents
+            ADD COLUMN IF NOT EXISTS visibility_departments text[] NOT NULL DEFAULT '{}'
+        """)
+        connection.execute("""
+            ALTER TABLE ai.documents
+            ADD COLUMN IF NOT EXISTS department text NOT NULL DEFAULT ''
+        """)
+        connection.execute("""
+            ALTER TABLE ai.documents
+            ADD COLUMN IF NOT EXISTS effective_from timestamptz
+        """)
+        connection.execute("""
+            ALTER TABLE ai.documents
+            ADD COLUMN IF NOT EXISTS expires_at timestamptz
+        """)
+        connection.execute("""
+            ALTER TABLE ai.documents
+            ADD COLUMN IF NOT EXISTS current_version_no integer NOT NULL DEFAULT 1
+        """)
+        connection.execute("""
+            ALTER TABLE ai.documents
+            ADD COLUMN IF NOT EXISTS created_by text NOT NULL DEFAULT ''
+        """)
+        connection.execute("""
+            ALTER TABLE ai.documents
+            ADD COLUMN IF NOT EXISTS updated_by text NOT NULL DEFAULT ''
+        """)
+        connection.execute("""
+            ALTER TABLE ai.documents
+            ADD COLUMN IF NOT EXISTS reviewed_by text NOT NULL DEFAULT ''
+        """)
+        connection.execute("""
+            ALTER TABLE ai.documents
+            ADD COLUMN IF NOT EXISTS reviewed_at timestamptz
+        """)
+        connection.execute("""
+            ALTER TABLE ai.documents
+            ADD COLUMN IF NOT EXISTS published_by text NOT NULL DEFAULT ''
+        """)
+        connection.execute("""
+            ALTER TABLE ai.documents
+            ADD COLUMN IF NOT EXISTS published_at timestamptz
+        """)
+        connection.execute("""
+            ALTER TABLE ai.documents
+            ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now()
+        """)
+        # 约束名固定，重复执行时只补缺失项，不覆盖已有文档状态。
+        connection.execute("""
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_constraint
+                    WHERE conname = 'documents_status_check'
+                      AND conrelid = 'ai.documents'::regclass
+                ) THEN
+                    ALTER TABLE ai.documents ADD CONSTRAINT documents_status_check
+                    CHECK (
+                        status IN ('draft', 'pending_review', 'published', 'expired', 'archived')
+                    );
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_constraint
+                    WHERE conname = 'documents_review_decision_check'
+                      AND conrelid = 'ai.documents'::regclass
+                ) THEN
+                    ALTER TABLE ai.documents ADD CONSTRAINT documents_review_decision_check
+                    CHECK (review_decision IN ('', 'approved', 'rejected'));
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_constraint
+                    WHERE conname = 'documents_visibility_scope_check'
+                      AND conrelid = 'ai.documents'::regclass
+                ) THEN
+                    ALTER TABLE ai.documents ADD CONSTRAINT documents_visibility_scope_check
+                    CHECK (visibility_scope IN ('all', 'roles', 'departments'));
+                END IF;
+            END $$;
+        """)
+        # 兼容旧版本仅写入 meta 的生效日期与部门；逐行转换避免个别非法日期中断整次初始化。
+        connection.execute("""
+            DO $$
+            DECLARE
+                item RECORD;
+            BEGIN
+                FOR item IN
+                    SELECT id, meta->>'effective_from' AS raw_value
+                    FROM ai.documents
+                    WHERE effective_from IS NULL
+                      AND (meta->>'effective_from') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                LOOP
+                    BEGIN
+                        UPDATE ai.documents
+                        SET effective_from = ((item.raw_value)::date)::timestamptz
+                        WHERE id = item.id AND effective_from IS NULL;
+                    EXCEPTION WHEN others THEN
+                        -- 非法日历日期保留在 meta 中，跳过回填但不阻断其他文档。
+                        NULL;
+                    END;
+                END LOOP;
+            END $$;
+        """)
+        connection.execute("""
+            UPDATE ai.documents
+            SET department = BTRIM(meta->>'department')
+            WHERE department = ''
+              AND NULLIF(BTRIM(meta->>'department'), '') IS NOT NULL
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS documents_status_updated_idx
+            ON ai.documents (status, updated_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS documents_department_idx
+            ON ai.documents (department)
+        """)
+        # 不可变版本快照：正文、切块配置、元数据、审核与发布轨迹均保留在 ai schema。
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ai.document_versions (
+                id uuid PRIMARY KEY,
+                document_id uuid NOT NULL REFERENCES ai.documents(id) ON DELETE CASCADE,
+                version_no integer NOT NULL,
+                filename text NOT NULL,
+                content_type text NOT NULL,
+                content text NOT NULL,
+                chunk_size integer NOT NULL,
+                overlap integer NOT NULL,
+                embedding_provider text NOT NULL,
+                meta jsonb NOT NULL DEFAULT '{}',
+                action text NOT NULL CHECK (
+                    action IN ('create', 'edit', 'publish', 'rollback', 'reindex', 'migration')
+                ),
+                lifecycle_status text NOT NULL CHECK (
+                    lifecycle_status IN (
+                        'draft', 'pending_review', 'published', 'expired', 'archived'
+                    )
+                ),
+                source_version_id uuid REFERENCES ai.document_versions(id),
+                reviewed_by text NOT NULL DEFAULT '',
+                reviewed_at timestamptz,
+                published_by text NOT NULL DEFAULT '',
+                published_at timestamptz,
+                created_by text NOT NULL DEFAULT '',
+                audit jsonb NOT NULL DEFAULT '{}',
+                reindex_signature text,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                UNIQUE (document_id, version_no)
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS document_versions_document_idx
+            ON ai.document_versions (document_id, version_no DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS document_versions_signature_idx
+            ON ai.document_versions (document_id, reindex_signature)
+            WHERE reindex_signature IS NOT NULL
+        """)
+        connection.execute(f"""
+            CREATE TABLE IF NOT EXISTS ai.document_version_chunks (
+                id uuid PRIMARY KEY,
+                version_id uuid NOT NULL
+                    REFERENCES ai.document_versions(id) ON DELETE CASCADE,
+                chunk_index integer NOT NULL,
+                content text NOT NULL,
+                embedding public.vector({dim}) NOT NULL,
+                meta jsonb NOT NULL DEFAULT '{{}}',
+                UNIQUE (version_id, chunk_index)
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS document_version_chunks_version_idx
+            ON ai.document_version_chunks (version_id, chunk_index)
+        """)
+        # 生命周期事件独立于版本内容，记录提交、审核、发布、归档和回滚审计。
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ai.document_events (
+                id uuid PRIMARY KEY,
+                document_id uuid NOT NULL REFERENCES ai.documents(id) ON DELETE CASCADE,
+                version_no integer NOT NULL DEFAULT 1,
+                action text NOT NULL,
+                from_status text NOT NULL DEFAULT '',
+                to_status text NOT NULL DEFAULT '',
+                actor_id text NOT NULL DEFAULT '',
+                actor_name text NOT NULL DEFAULT '',
+                detail jsonb NOT NULL DEFAULT '{}',
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS document_events_document_idx
+            ON ai.document_events (document_id, created_at DESC)
+        """)
+        # 为升级前已有文档补第 1 版快照；旧库没有正文原文，只能按切块拼接后留作审计基线。
+        connection.execute("""
+            INSERT INTO ai.document_versions
+            (id, document_id, version_no, filename, content_type, content,
+             chunk_size, overlap, embedding_provider, meta, action,
+             lifecycle_status, source_version_id, reviewed_by, reviewed_at,
+             published_by, published_at, created_by, audit, reindex_signature)
+            SELECT
+                gen_random_uuid(),
+                d.id,
+                1,
+                d.filename,
+                d.content_type,
+                COALESCE(
+                    NULLIF(d.meta->>'source_text', ''),
+                    (
+                        SELECT string_agg(c.content, E'\n\n' ORDER BY c.chunk_index)
+                        FROM ai.chunks c
+                        WHERE c.document_id = d.id
+                    ),
+                    d.filename
+                ),
+                CASE
+                    WHEN d.meta->>'chunk_size' ~ '^[0-9]+$'
+                    THEN (d.meta->>'chunk_size')::integer
+                    ELSE 800
+                END,
+                CASE
+                    WHEN d.meta->>'overlap' ~ '^[0-9]+$'
+                    THEN (d.meta->>'overlap')::integer
+                    ELSE 120
+                END,
+                d.embedding_provider,
+                d.meta || jsonb_build_object(
+                    'department', d.department,
+                    'visibility_scope', d.visibility_scope,
+                    'visibility_roles', to_jsonb(d.visibility_roles),
+                    'visibility_departments', to_jsonb(d.visibility_departments),
+                    'effective_from', COALESCE(d.effective_from::text, ''),
+                    'expires_at', COALESCE(d.expires_at::text, '')
+                ),
+                'migration',
+                d.status,
+                NULL,
+                '系统迁移',
+                COALESCE(d.published_at, d.created_at),
+                '系统迁移',
+                COALESCE(d.published_at, d.created_at),
+                '系统迁移',
+                jsonb_build_object(
+                    'migrated', true, 'legacy_meta', d.meta, 'migrated_status', d.status
+                ),
+                NULL
+            FROM ai.documents d
+            WHERE NOT EXISTS (
+                SELECT 1 FROM ai.document_versions v WHERE v.document_id = d.id
+            )
+        """)
+        connection.execute("""
+            INSERT INTO ai.document_version_chunks
+            (id, version_id, chunk_index, content, embedding, meta)
+            SELECT gen_random_uuid(), v.id, c.chunk_index, c.content, c.embedding, c.meta
+            FROM ai.document_versions v
+            JOIN ai.chunks c ON c.document_id = v.document_id
+            WHERE v.action = 'migration'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ai.document_version_chunks vc WHERE vc.version_id = v.id
+              )
+        """)
         connection.execute("""
             CREATE TABLE IF NOT EXISTS ai.sessions (
                 id uuid PRIMARY KEY,
@@ -245,7 +526,7 @@ def initialize() -> None:
             ON ai.approval_notifications (notified_at DESC)
         """)
     print(
-        f"AI schema 初始化成功：10 张业务表，embedding=vector({dim})；"
+        f"AI schema 初始化成功：13 张业务表，embedding=vector({dim})；"
         "LangGraph 检查点表在服务启动时创建"
     )
 

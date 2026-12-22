@@ -11,6 +11,7 @@ from pydantic import SecretStr
 from app.config import Settings
 from app.main import app
 from app.schemas.api import ChatMessage
+from app.services.business_api import BusinessAPI
 from app.services.documents import extract_text, split_text
 from app.services.embedding import HashEmbedding, OpenAIEmbedding, create_embedding
 from app.services.rag import build_messages
@@ -178,7 +179,7 @@ def test_chat_emits_sources_and_injects_context(monkeypatch):
     """聊天先发送来源事件，再把同一片段编号后交给上游模型。"""
     captured = {}
 
-    async def fake_search(pool, provider, query, top_k):
+    async def fake_search(pool, provider, query, top_k, access=None):
         """避免单元测试依赖真实数据库和向量服务。"""
         return {
             "embedding_provider": provider.identity,
@@ -238,12 +239,24 @@ def test_prisma_schema_parameter_is_removed():
     assert settings.database_dsn == "postgresql://user:pass@localhost/db?sslmode=require"
 
 
-def test_upload_rejects_excessive_overlap_before_allocating_chunks():
+def test_upload_rejects_excessive_overlap_before_allocating_chunks(monkeypatch):
     """高重叠的大文本在切片分配和模型调用前被拒绝。"""
+
+    async def fake_session(self, authorization):
+        """提供知识库管理员会话，验证鉴权之后的参数校验顺序。"""
+        return {
+            "id": "admin-user",
+            "displayName": "系统管理员",
+            "role": "admin",
+            "permissions": ["knowledge:manage"],
+        }
+
+    monkeypatch.setattr(BusinessAPI, "session", fake_session)
     with TestClient(app) as client:
         response = client.post(
             "/api/ai/documents",
             files={"file": ("large.txt", b"a" * 3000, "text/plain")},
             data={"chunk_size": "50", "overlap": "49"},
+            headers={"Authorization": "Bearer test"},
         )
         assert response.status_code == 413

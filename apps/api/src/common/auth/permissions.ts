@@ -29,6 +29,8 @@ export const ALL_PERMISSION_CODES = [
   'approvals:view',
   'approvals:approve',
   'approvals:reject',
+  'knowledge:view',
+  'knowledge:manage',
   'orders:view',
   'orders:create',
   'orders:edit',
@@ -149,6 +151,14 @@ export const PERMISSION_CATALOG: PermissionGroup[] = [
       { code: 'approvals:view', label: '查看审批中心', description: '查看待审批申请与审批历史。' },
       { code: 'approvals:approve', label: '审批通过', description: '通过他人的待审批申请。' },
       { code: 'approvals:reject', label: '驳回申请', description: '退回他人的待审批申请。' }
+    ]
+  },
+  {
+    key: 'knowledge',
+    label: '知识库',
+    permissions: [
+      { code: 'knowledge:view', label: '查看知识库管理', description: '查看知识库文档、版本、切块与审计记录。' },
+      { code: 'knowledge:manage', label: '管理知识库', description: '上传、编辑、送审、审核、发布、归档、回滚与重建索引。' }
     ]
   },
   {

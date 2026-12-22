@@ -1,4 +1,4 @@
-import { IsIn, IsNotEmpty, IsOptional, IsString, MinLength } from 'class-validator'
+import { IsIn, IsNotEmpty, IsOptional, IsString, MaxLength, MinLength } from 'class-validator'
 
 /** 修改用户参数，密码留空时保持原密码不变 */
 export class UpdateUserDto {
@@ -7,6 +7,12 @@ export class UpdateUserDto {
   @IsString()
   @IsNotEmpty({ message: '显示名称不能为空' })
   displayName?: string
+
+  /** 所属部门，传空字符串可清空 */
+  @IsOptional()
+  @IsString()
+  @MaxLength(128, { message: '部门名称不能超过 128 个字符' })
+  department?: string
 
   /** 角色 ID */
   @IsOptional()

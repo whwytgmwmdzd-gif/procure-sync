@@ -3,13 +3,16 @@
 import logging
 from io import BytesIO
 from pathlib import Path
-from uuid import uuid4
 
-from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 from pypdf import PdfReader
 
 from app.services.embedding import EmbeddingProvider
+from app.services.knowledge_access import (
+    AccessContext,
+    published_document_sql,
+    visibility_sql,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,104 +66,62 @@ def vector_literal(vector: list[float]) -> str:
     return "[" + ",".join(str(value) for value in vector) + "]"
 
 
-async def save_document(
+async def search_documents(
     pool: AsyncConnectionPool,
     provider: EmbeddingProvider,
-    filename: str,
-    content_type: str,
-    chunks: list[str],
-    chunk_size: int,
-    overlap: int,
-    meta: dict | None = None,
-) -> dict:
-    """先批量生成向量，再单事务写入，失败时不遗留半份文档。"""
-    vectors = []
-    for start in range(0, len(chunks), 32):
-        vectors.extend(await provider.embed(chunks[start : start + 32]))
-    document_id = uuid4()
-    # 调用方可补充版本、生效日期与文件摘要，用于检索时过滤与审计。
-    document_meta = {"chunk_size": chunk_size, "overlap": overlap, **(meta or {})}
-    async with pool.connection() as connection:
-        await connection.execute(
-            """INSERT INTO ai.documents (id, filename, content_type, embedding_provider, meta)
-            VALUES (%s, %s, %s, %s, %s)""",
-            (
-                document_id,
-                filename,
-                content_type,
-                provider.identity,
-                Jsonb(document_meta),
-            ),
-        )
-        async with connection.cursor() as cursor:
-            await cursor.executemany(
-                """INSERT INTO ai.chunks
-                (id, document_id, chunk_index, content, embedding, meta)
-                VALUES (%s, %s, %s, %s, %s::public.vector, %s)""",
-                [
-                    (
-                        uuid4(),
-                        document_id,
-                        index,
-                        content,
-                        vector_literal(vector),
-                        Jsonb({"characters": len(content)}),
-                    )
-                    for index, (content, vector) in enumerate(zip(chunks, vectors, strict=True))
-                ],
-            )
-    return {
-        "id": document_id,
-        "filename": filename,
-        "chunk_count": len(chunks),
-        "embedding_provider": provider.identity,
-    }
-
-
-async def search_documents(
-    pool: AsyncConnectionPool, provider: EmbeddingProvider, query: str, top_k: int
+    query: str,
+    top_k: int,
+    access: AccessContext | None = None,
 ) -> dict:
     """在同一向量空间内做向量＋词法混合检索，按 RRF 合并后取前 top_k。"""
     vector = vector_literal((await provider.embed([query]))[0])
     limit = max(top_k * 3, 6)
+    status_filter = published_document_sql("d")
+    visibility_filter, access_params = visibility_sql("d", access)
     async with pool.connection() as connection:
         cursor = await connection.execute(
-            """SELECT c.document_id, d.filename, c.chunk_index, c.content, c.meta,
+            f"""SELECT c.document_id, d.filename, c.chunk_index, c.content, c.meta,
                 1 - (c.embedding <=> %s::public.vector) AS similarity,
                 c.id AS chunk_id, 'vector' AS match
             FROM ai.chunks c JOIN ai.documents d ON d.id = c.document_id
             WHERE d.embedding_provider = %s
-              AND (
-                NULLIF(d.meta->>'effective_from', '') IS NULL
-                OR (d.meta->>'effective_from')::date <= now()
-              )
+              AND {status_filter}
+              AND {visibility_filter}
             ORDER BY c.embedding <=> %s::public.vector LIMIT %s""",
-            (vector, provider.identity, vector, limit),
+            (vector, provider.identity, *access_params, vector, limit),
         )
         vector_hits = await cursor.fetchall()
-        lexical_hits = await _lexical_hits(connection, provider.identity, query, limit)
+        lexical_hits = await _lexical_hits(
+            connection, provider.identity, query, limit, access
+        )
     return {
         "embedding_provider": provider.identity,
         "hits": _merge_hits(vector_hits, lexical_hits, top_k),
     }
 
 
-async def _lexical_hits(connection, identity: str, query: str, limit: int) -> list[dict]:
+async def _lexical_hits(
+    connection,
+    identity: str,
+    query: str,
+    limit: int,
+    access: AccessContext | None = None,
+) -> list[dict]:
     """用 pg_trgm 做中文友好的词法召回；扩展不可用时静默回退向量检索。"""
+    status_filter = published_document_sql("d")
+    visibility_filter, access_params = visibility_sql("d", access)
     try:
         cursor = await connection.execute(
-            """SELECT c.document_id, d.filename, c.chunk_index, c.content, c.meta,
+            f"""SELECT c.document_id, d.filename, c.chunk_index, c.content, c.meta,
                 similarity(c.content, %s) AS similarity,
                 c.id AS chunk_id, 'lexical' AS match
             FROM ai.chunks c JOIN ai.documents d ON d.id = c.document_id
             WHERE d.embedding_provider = %s
-              AND (
-                NULLIF(d.meta->>'effective_from', '') IS NULL
-                OR (d.meta->>'effective_from')::date <= now()
-              )
+              AND {status_filter}
+              AND {visibility_filter}
               AND c.content %% %s
             ORDER BY similarity DESC LIMIT %s""",
-            (query, identity, query, limit),
+            (query, identity, *access_params, query, limit),
         )
         return list(await cursor.fetchall())
     except Exception:

@@ -44,6 +44,8 @@ model User {
   username         String            @unique
   passwordHash     String            @map("password_hash")
   displayName      String            @map("display_name")
+  /// 所属部门，用于知识库文档的部门可见范围匹配
+  department       String?
   roleId           String            @map("role_id") @db.Uuid
   status           String            @default("enabled")
   createdAt        DateTime          @default(now()) @map("created_at")

@@ -8,7 +8,6 @@ import re
 import secrets
 import time
 from collections.abc import AsyncIterator
-from datetime import date
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -33,6 +32,11 @@ from app.schemas.api import (
     ConversationListResponse,
     DocumentResponse,
     HealthResponse,
+    KnowledgeDocumentCreate,
+    KnowledgeDocumentUpdate,
+    KnowledgeReindexRequest,
+    KnowledgeReviewRequest,
+    KnowledgeRollbackRequest,
     PreferenceUpdate,
     SearchRequest,
     SearchResponse,
@@ -46,9 +50,31 @@ from app.schemas.api import (
 from app.services.agent import stream_agent
 from app.services.business_api import BusinessAPI, BusinessError
 from app.services.conversations import ConversationStore
-from app.services.documents import extract_text, save_document, search_documents, split_text
+from app.services.documents import extract_text, search_documents
 from app.services.embedding import create_embedding
 from app.services.history import build_history_plan, plan_history
+from app.services.knowledge import (
+    MAX_CHUNKS,
+    UNSET,
+    actor_from_user,
+    archive_document,
+    create_document,
+    edit_document,
+    get_document_detail,
+    list_document_chunks,
+    list_document_versions,
+    list_documents,
+    publish_document,
+    reindex_document,
+    review_document,
+    rollback_document,
+    submit_document,
+)
+from app.services.knowledge_access import (
+    access_context_for_user,
+    can_manage_knowledge,
+    can_view_knowledge,
+)
 from app.services.n8n_agent import stream_n8n_agent
 from app.services.notifications import filter_unnotified, record_notified
 from app.services.preferences import PreferenceStore
@@ -103,6 +129,9 @@ async def health(request: Request) -> dict:
         async with request.app.state.pool.connection() as connection:
             await connection.execute("SELECT 1 FROM ai.documents LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.chunks LIMIT 0")
+            await connection.execute("SELECT 1 FROM ai.document_versions LIMIT 0")
+            await connection.execute("SELECT 1 FROM ai.document_version_chunks LIMIT 0")
+            await connection.execute("SELECT 1 FROM ai.document_events LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.sessions LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.messages LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.tool_traces LIMIT 0")
@@ -178,6 +207,196 @@ async def _login_user(request: Request, authorization: str) -> dict[str, Any]:
         return await business.session(authorization)
     except BusinessError as error:
         raise HTTPException(error.status_code or 502, error.message) from error
+
+
+async def _knowledge_user(
+    request: Request,
+    *,
+    manage: bool = False,
+) -> dict[str, Any]:
+    """知识库管理接口统一复用登录会话，并按 knowledge 权限点二次校验。"""
+    user = await _login_user(request, request.headers.get("authorization", ""))
+    allowed = can_manage_knowledge(user) if manage else can_view_knowledge(user)
+    if not allowed:
+        raise HTTPException(403, "当前账号没有知识库管理权限")
+    return user
+
+
+async def _optional_session_user(request: Request) -> dict[str, Any] | None:
+    """调试检索允许匿名访问；令牌有效时才启用受限文档权限判断。"""
+    authorization = request.headers.get("authorization", "")
+    if not authorization:
+        return None
+    try:
+        return await _login_user(request, authorization)
+    except HTTPException as error:
+        logger.info("检索接口登录会话无效，按匿名可见范围处理：%s", error.detail)
+        return None
+
+
+def _parse_string_list(value: Any) -> list[str]:
+    """兼容表单中的 JSON 数组和逗号分隔角色/部门列表。"""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    text = str(value).strip()
+    if not text:
+        return []
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+        except ValueError as error:
+            raise ValueError("角色/部门列表必须是合法 JSON 数组") from error
+        if not isinstance(parsed, list):
+            raise ValueError("角色/部门列表必须是数组")
+        return [str(item).strip() for item in parsed if str(item).strip()]
+    return [item.strip() for item in text.split(",") if item.strip()]
+
+
+def _parse_meta_value(value: Any) -> dict[str, Any]:
+    """解析表单中的 JSON 对象元数据；空值返回空对象。"""
+    if value is None or value == "":
+        return {}
+    if isinstance(value, dict):
+        return value
+    try:
+        parsed = json.loads(str(value))
+    except ValueError as error:
+        raise ValueError("meta 必须是合法 JSON 对象") from error
+    if not isinstance(parsed, dict):
+        raise ValueError("meta 必须是 JSON 对象")
+    return parsed
+
+
+async def _read_upload(settings, item: Any) -> tuple[str, bytes, str]:
+    """读取表单上传文件并返回文件名、字节和媒体类型，同时限制大小。"""
+    filename = Path((str(getattr(item, "filename", "") or "document.txt")).replace("\\", "/")).name
+    data = await item.read(settings.max_upload_bytes + 1)
+    if len(data) > settings.max_upload_bytes:
+        raise HTTPException(413, "上传文件超出大小限制")
+    content_type = str(getattr(item, "content_type", "") or "")
+    suffix = Path(filename).suffix.lower()
+    if not content_type or content_type == "application/octet-stream":
+        content_type = {
+            ".md": "text/markdown",
+            ".txt": "text/plain",
+            ".pdf": "application/pdf",
+        }.get(suffix, "application/octet-stream")
+    await item.close()
+    return filename, data, content_type
+
+
+async def _knowledge_create_payload(request: Request) -> dict[str, Any]:
+    """解析新建请求，同时支持 JSON 正文和 multipart 文件上传。"""
+    settings = request.app.state.settings
+    content_type_header = request.headers.get("content-type", "")
+    if "multipart/form-data" in content_type_header:
+        form = await request.form()
+        file_item = form.get("file")
+        if file_item is not None and getattr(file_item, "filename", ""):
+            filename, data, content_type = await _read_upload(settings, file_item)
+            text = await run_in_threadpool(extract_text, filename, data)
+            content = text
+            source_content_type = str(form.get("content_type") or content_type)
+        else:
+            filename = str(form.get("filename") or "").strip()
+            content = str(form.get("content") or "")
+            source_content_type = str(
+                form.get("content_type")
+                or (Path(filename).suffix.lower() == ".md" and "text/markdown")
+                or "text/plain"
+            )
+        try:
+            return {
+                "filename": filename,
+                "content": content,
+                "content_type": source_content_type,
+                "chunk_size": int(form["chunk_size"]) if form.get("chunk_size") else None,
+                "overlap": int(form["overlap"]) if form.get("overlap") else None,
+                "legacy_version": str(form.get("version") or "").strip(),
+                "department": str(form.get("department") or "").strip(),
+                "visibility_scope": str(form.get("visibility_scope") or "all"),
+                "visibility_roles": _parse_string_list(form.get("visibility_roles")),
+                "visibility_departments": _parse_string_list(
+                    form.get("visibility_departments")
+                ),
+                "effective_from": str(form.get("effective_from") or "").strip() or None,
+                "expires_at": str(form.get("expires_at") or "").strip() or None,
+                "meta": _parse_meta_value(form.get("meta")),
+            }
+        except (TypeError, ValueError) as error:
+            if isinstance(error, ValueError):
+                raise
+            raise ValueError("切块参数必须是整数") from error
+        finally:
+            await form.close()
+    try:
+        raw = await request.json()
+    except ValueError as error:
+        raise ValueError("请求体必须是 JSON 或 multipart 表单") from error
+    body = KnowledgeDocumentCreate.model_validate(raw)
+    return {
+        **body.model_dump(exclude={"version"}),
+        "legacy_version": body.version.strip(),
+    }
+
+
+async def _knowledge_update_payload(request: Request) -> dict[str, Any]:
+    """解析编辑请求；未出现的字段保持 UNSET，与显式清空日期区分。"""
+    settings = request.app.state.settings
+    content_type_header = request.headers.get("content-type", "")
+    if "multipart/form-data" in content_type_header:
+        form = await request.form()
+        payload: dict[str, Any] = {}
+        try:
+            file_item = form.get("file")
+            if file_item is not None and getattr(file_item, "filename", ""):
+                filename, data, content_type = await _read_upload(settings, file_item)
+                text = await run_in_threadpool(extract_text, filename, data)
+                payload["filename"] = str(form.get("filename") or filename).strip()
+                payload["content"] = text
+                payload["content_type"] = content_type
+            for key in (
+                "filename",
+                "content",
+                "content_type",
+                "department",
+                "visibility_scope",
+                "effective_from",
+                "expires_at",
+            ):
+                if key in form and key not in payload:
+                    payload[key] = str(form.get(key) or "").strip()
+            for key in ("visibility_roles", "visibility_departments"):
+                if key in form:
+                    payload[key] = _parse_string_list(form.get(key))
+            for key in ("chunk_size", "overlap"):
+                if form.get(key) not in (None, ""):
+                    try:
+                        payload[key] = int(form.get(key))
+                    except (TypeError, ValueError) as error:
+                        raise ValueError(f"{key} 必须是整数") from error
+                elif key in form:
+                    payload[key] = None
+            if "meta" in form:
+                payload["meta"] = _parse_meta_value(form.get("meta"))
+            return payload
+        finally:
+            await form.close()
+    try:
+        raw = await request.json()
+    except ValueError as error:
+        raise ValueError("请求体必须是 JSON 或 multipart 表单") from error
+    body = KnowledgeDocumentUpdate.model_validate(raw)
+    result: dict[str, Any] = {}
+    for key in body.model_fields_set:
+        value = getattr(body, key)
+        if key in {"effective_from", "expires_at"} and value is None:
+            result[key] = ""
+        else:
+            result[key] = value
+    return result
 
 
 async def _write_draft_user(request: Request, authorization: str) -> dict[str, Any]:
@@ -797,6 +1016,8 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
             if body.use_knowledge_base and query:
                 try:
                     provider = create_embedding(settings, request.app.state.http)
+                    # 检索身份来自本轮已核验的登录会话，匿名用户只能看到全员可见文档。
+                    retrieval_access = access_context_for_user(user)
                     hits, sources = await asyncio.wait_for(
                         retrieve_sources(
                             request.app.state.pool,
@@ -807,6 +1028,7 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                             settings=settings,
                             http=request.app.state.http,
                             history=body.messages,
+                            access=retrieval_access,
                         ),
                         timeout=max(0.001, deadline - time.monotonic()),
                     )
@@ -1135,47 +1357,49 @@ async def upload_document(
     version: str | None = Form(default=None, max_length=64),
     effective_from: str | None = Form(default=None, max_length=32),
 ) -> dict:
-    """限制上传体积与片段数量，解析失败不创建数据库记录。"""
+    """兼容旧上传入口：管理员上传后直接发布，既有调用行为保持不变。"""
+    user = await _knowledge_user(request, manage=True)
     settings = request.app.state.settings
     size = chunk_size if chunk_size is not None else settings.chunk_size
     shared = overlap if overlap is not None else settings.chunk_overlap
     try:
         if shared >= size:
             raise ValueError("overlap 必须小于 chunk_size")
+        # 上传权限在任何文件读取或模型调用之前校验，避免未授权调用消耗资源。
         data = await file.read(settings.max_upload_bytes + 1)
         if len(data) > settings.max_upload_bytes:
             raise HTTPException(413, "上传文件超出大小限制")
         effective = (effective_from or "").strip()
-        if effective:
-            try:
-                date.fromisoformat(effective)
-            except ValueError as error:
-                raise ValueError("effective_from 必须是 YYYY-MM-DD 日期") from error
-        # 版本、生效期与文件摘要随文档保存，检索时按生效期过滤并支持审计。
         meta = {
             "version": (version or "").strip(),
-            "effective_from": effective,
             "sha256": hashlib.sha256(data).hexdigest(),
         }
         filename = Path((file.filename or "document.txt").replace("\\", "/")).name
         text = await run_in_threadpool(extract_text, filename, data)
-        # 先计算窗口上限，防止极大重叠在生成列表时耗尽内存。
-        if len(text) > size + 1999 * (size - shared):
-            raise HTTPException(413, "片段数超过 2000，请拆分文件或增大 chunk_size")
-        chunks = split_text(text, size, shared)
-        if len(chunks) > 2000:
+        # 兼容旧上传接口：沿用 413 语义，避免超大文本在切块前消耗过多内存。
+        if len(text) > size + (MAX_CHUNKS - 1) * (size - shared):
             raise HTTPException(413, "片段数超过 2000，请拆分文件或增大 chunk_size")
         provider = create_embedding(settings, request.app.state.http)
-        return await save_document(
+        created = await create_document(
             request.app.state.pool,
             provider,
-            filename,
-            file.content_type or "application/octet-stream",
-            chunks,
-            size,
-            shared,
-            meta,
+            filename=filename,
+            content_type=file.content_type or "application/octet-stream",
+            content=text,
+            actor=actor_from_user(user),
+            chunk_size=size,
+            overlap=shared,
+            meta=meta,
+            effective_from=effective or None,
+            legacy_version=(version or "").strip(),
+            initial_status="published",
         )
+        return {
+            "id": created["id"],
+            "filename": created["filename"],
+            "chunk_count": created["chunk_count"],
+            "embedding_provider": created["embedding_provider"],
+        }
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     except (httpx.HTTPError, KeyError, TypeError) as error:
@@ -1188,12 +1412,321 @@ async def upload_document(
 
 @router.post("/search", response_model=SearchResponse)
 async def search(body: SearchRequest, request: Request) -> dict:
-    """显式调试检索接口，暂不将片段自动注入模型上下文。"""
+    """显式调试检索接口，与聊天共用同一套召回阶段文档权限过滤。"""
     if not body.query.strip():
         raise HTTPException(422, "query 不能为空白")
+    user = await _optional_session_user(request)
+    access = access_context_for_user(user)
     try:
         provider = create_embedding(request.app.state.settings, request.app.state.http)
-        return await search_documents(request.app.state.pool, provider, body.query, body.top_k)
+        return await search_documents(
+            request.app.state.pool,
+            provider,
+            body.query,
+            body.top_k,
+            access=access,
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (httpx.HTTPError, KeyError, TypeError) as error:
+        raise HTTPException(502, "Embedding 服务响应异常，请检查配置与维度") from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 数据库不可用，请检查连接并执行初始化脚本") from error
+
+
+@router.get("/knowledge/documents")
+async def knowledge_document_list(
+    request: Request,
+    keyword: str = Query(default="", max_length=200),
+    status: str = Query(default="", max_length=32),
+    department: str = Query(default="", max_length=128),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+) -> dict:
+    """知识库管理列表：按关键字、生命周期状态和部门筛选并分页。"""
+    await _knowledge_user(request)
+    try:
+        return await list_documents(
+            request.app.state.pool,
+            keyword=keyword,
+            status=status,
+            department=department,
+            page=page,
+            page_size=page_size,
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 数据库不可用，请检查连接并执行初始化脚本") from error
+
+
+@router.post("/knowledge/documents", status_code=201)
+async def knowledge_document_create(request: Request) -> dict:
+    """上传或新建草稿文档，支持 multipart 文件和 JSON 正文两种请求。"""
+    user = await _knowledge_user(request, manage=True)
+    settings = request.app.state.settings
+    try:
+        payload = await _knowledge_create_payload(request)
+        chunk_size = payload.get("chunk_size") or settings.chunk_size
+        overlap = (
+            payload.get("overlap")
+            if payload.get("overlap") is not None
+            else settings.chunk_overlap
+        )
+        provider = create_embedding(settings, request.app.state.http)
+        return await create_document(
+            request.app.state.pool,
+            provider,
+            filename=payload["filename"],
+            content_type=payload["content_type"],
+            content=payload["content"],
+            actor=actor_from_user(user),
+            chunk_size=chunk_size,
+            overlap=overlap,
+            meta=payload.get("meta") or {},
+            department=payload.get("department") or "",
+            visibility_scope=payload.get("visibility_scope") or "all",
+            visibility_roles=payload.get("visibility_roles") or [],
+            visibility_departments=payload.get("visibility_departments") or [],
+            effective_from=payload.get("effective_from"),
+            expires_at=payload.get("expires_at"),
+            legacy_version=payload.get("legacy_version") or "",
+            initial_status="draft",
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (httpx.HTTPError, KeyError, TypeError) as error:
+        raise HTTPException(502, "Embedding 服务响应异常，请检查配置与维度") from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 数据库不可用，请检查连接并执行初始化脚本") from error
+
+
+@router.get("/knowledge/documents/{document_id}")
+async def knowledge_document_detail(document_id: str, request: Request) -> dict:
+    """返回文档元数据、当前正文、版本历史、切块预览与审计事件。"""
+    await _knowledge_user(request)
+    try:
+        return await get_document_detail(request.app.state.pool, document_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 数据库不可用，请检查连接并执行初始化脚本") from error
+
+
+@router.put("/knowledge/documents/{document_id}")
+async def knowledge_document_update(document_id: str, request: Request) -> dict:
+    """编辑文档并生成新版本；支持上传替换文件或 JSON 元数据/正文修改。"""
+    user = await _knowledge_user(request, manage=True)
+    settings = request.app.state.settings
+    try:
+        payload = await _knowledge_update_payload(request)
+        provider = create_embedding(settings, request.app.state.http)
+        kwargs: dict[str, Any] = {
+            "filename": payload["filename"] if "filename" in payload else None,
+            "content_type": payload["content_type"] if "content_type" in payload else None,
+            "content": payload["content"] if "content" in payload else None,
+            "chunk_size": payload["chunk_size"] if "chunk_size" in payload else None,
+            "overlap": payload["overlap"] if "overlap" in payload else None,
+            "meta": payload["meta"] if "meta" in payload else None,
+            "department": payload["department"] if "department" in payload else None,
+            "visibility_scope": (
+                payload["visibility_scope"] if "visibility_scope" in payload else None
+            ),
+            "visibility_roles": (
+                payload["visibility_roles"] if "visibility_roles" in payload else None
+            ),
+            "visibility_departments": (
+                payload["visibility_departments"]
+                if "visibility_departments" in payload
+                else None
+            ),
+            "effective_from": payload["effective_from"] if "effective_from" in payload else UNSET,
+            "expires_at": payload["expires_at"] if "expires_at" in payload else UNSET,
+        }
+        return await edit_document(
+            request.app.state.pool,
+            provider,
+            document_id,
+            actor=actor_from_user(user),
+            **kwargs,
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (httpx.HTTPError, KeyError, TypeError) as error:
+        raise HTTPException(502, "Embedding 服务响应异常，请检查配置与维度") from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 数据库不可用，请检查连接并执行初始化脚本") from error
+
+
+@router.post("/knowledge/documents/{document_id}/submit")
+async def knowledge_document_submit(document_id: str, request: Request) -> dict:
+    """草稿提交审核，进入 pending_review。"""
+    user = await _knowledge_user(request, manage=True)
+    try:
+        return await submit_document(
+            request.app.state.pool,
+            document_id,
+            actor=actor_from_user(user),
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 数据库不可用，请检查连接并执行初始化脚本") from error
+
+
+@router.post("/knowledge/documents/{document_id}/review")
+async def knowledge_document_review(
+    document_id: str,
+    body: KnowledgeReviewRequest,
+    request: Request,
+) -> dict:
+    """审核通过（待发布）或驳回回草稿，并记录审核人与时间。"""
+    user = await _knowledge_user(request, manage=True)
+    try:
+        return await review_document(
+            request.app.state.pool,
+            document_id,
+            decision=body.decision,
+            comment=body.comment,
+            actor=actor_from_user(user),
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 数据库不可用，请检查连接并执行初始化脚本") from error
+
+
+@router.post("/knowledge/documents/{document_id}/publish")
+async def knowledge_document_publish(document_id: str, request: Request) -> dict:
+    """发布审核通过版本并记录发布人、发布时间。"""
+    user = await _knowledge_user(request, manage=True)
+    try:
+        return await publish_document(
+            request.app.state.pool,
+            document_id,
+            actor=actor_from_user(user),
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 数据库不可用，请检查连接并执行初始化脚本") from error
+
+
+@router.post("/knowledge/documents/{document_id}/archive")
+async def knowledge_document_archive(document_id: str, request: Request) -> dict:
+    """归档文档并保留全部版本，归档后不再参与检索。"""
+    user = await _knowledge_user(request, manage=True)
+    try:
+        return await archive_document(
+            request.app.state.pool,
+            document_id,
+            actor=actor_from_user(user),
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 数据库不可用，请检查连接并执行初始化脚本") from error
+
+
+@router.get("/knowledge/documents/{document_id}/versions")
+async def knowledge_document_versions(document_id: str, request: Request) -> dict:
+    """返回文档全部历史版本摘要，按版本号倒序排列。"""
+    await _knowledge_user(request)
+    try:
+        items = await list_document_versions(request.app.state.pool, document_id)
+        return {"items": items}
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 数据库不可用，请检查连接并执行初始化脚本") from error
+
+
+@router.get("/knowledge/documents/{document_id}/chunks")
+async def knowledge_document_chunks(
+    document_id: str,
+    request: Request,
+    version_no: int | None = Query(default=None, ge=1),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict:
+    """分页返回指定版本切块预览，不包含向量数据。"""
+    await _knowledge_user(request)
+    try:
+        return await list_document_chunks(
+            request.app.state.pool,
+            document_id,
+            version_no=version_no,
+            offset=offset,
+            limit=limit,
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 数据库不可用，请检查连接并执行初始化脚本") from error
+
+
+@router.post("/knowledge/documents/{document_id}/rollback")
+async def knowledge_document_rollback(
+    document_id: str,
+    body: KnowledgeRollbackRequest,
+    request: Request,
+) -> dict:
+    """回滚到指定版本并生成新的可追溯发布版本。"""
+    user = await _knowledge_user(request, manage=True)
+    try:
+        return await rollback_document(
+            request.app.state.pool,
+            document_id,
+            version_no=body.version_no,
+            reason=body.reason,
+            actor=actor_from_user(user),
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 数据库不可用，请检查连接并执行初始化脚本") from error
+
+
+@router.post("/knowledge/documents/{document_id}/reindex")
+async def knowledge_document_reindex(
+    document_id: str,
+    request: Request,
+    body: KnowledgeReindexRequest | None = None,
+) -> dict:
+    """重新切分并重嵌入文档；相同参数与向量空间重复触发时幂等返回。"""
+    user = await _knowledge_user(request, manage=True)
+    settings = request.app.state.settings
+    try:
+        provider = create_embedding(settings, request.app.state.http)
+        return await reindex_document(
+            request.app.state.pool,
+            provider,
+            document_id,
+            actor=actor_from_user(user),
+            chunk_size=body.chunk_size if body else None,
+            overlap=body.overlap if body else None,
+            embedding_dim=settings.embedding_dim,
+        )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     except (httpx.HTTPError, KeyError, TypeError) as error:

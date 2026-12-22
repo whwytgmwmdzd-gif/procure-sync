@@ -51,10 +51,11 @@ export class AuthService {
         expiresAt: new Date(Date.now() + 8 * 60 * 60 * 1000)
       } })
     ])
+    const department = await this.findDepartment(user.id)
     return {
       accessToken,
       tokenType: 'Bearer',
-      user: this.toUserDto(user)
+      user: this.toUserDto(user, department)
     }
   }
 
@@ -86,11 +87,28 @@ export class AuthService {
       session.user.role.code === 'admin'
         ? [...ALL_PERMISSION_CODES]
         : session.user.role.permissions.map((item) => item.permission)
+    // Prisma 客户端在运行服务占用下可能无法重新生成，部门通过参数化原始查询读取，
+    // 保证扩展字段与现有登录会话兼容。
+    const department = await this.findDepartment(session.user.id)
     return {
       id: session.user.id,
       displayName: session.user.displayName,
       role: session.user.role.code,
+      department,
       permissions
+    }
+  }
+
+  /** 读取用户所属部门；迁移尚未执行时按未配置部门处理，不阻断登录。 */
+  private async findDepartment(userId: string): Promise<string> {
+    try {
+      const rows = await this.prisma.$queryRaw<Array<{ department: string | null }>>`
+        SELECT "department" FROM "users" WHERE "id" = ${userId}::uuid
+      `
+      return rows[0]?.department?.trim() ?? ''
+    } catch {
+      // 部门列迁移完成前历史账号仍可登录，知识库仅按全员/角色范围匹配。
+      return ''
     }
   }
 
@@ -103,9 +121,10 @@ export class AuthService {
   /**
    * 将数据库用户转换为共享 DTO
    * @param user 带角色信息的数据库用户
+   * @param department 从 users.department 读取的所属部门
    * @returns 前端可用的用户信息
    */
-  private toUserDto(user: UserWithRolePermissions): UserDto {
+  private toUserDto(user: UserWithRolePermissions, department = ''): UserDto {
     const permissions =
       user.role.code === 'admin'
         ? [...ALL_PERMISSION_CODES]
@@ -122,6 +141,7 @@ export class AuthService {
       id: user.id,
       username: user.username,
       displayName: user.displayName,
+      department: department.trim() || undefined,
       roleId: user.roleId,
       role,
       status: user.status === 'disabled' ? 'disabled' : 'enabled',

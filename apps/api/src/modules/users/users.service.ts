@@ -43,8 +43,9 @@ export class UsersService {
       }),
       this.prisma.user.count({ where })
     ])
+    const departments = await this.departmentMap(users.map((user) => user.id))
     return {
-      items: users.map((user) => this.toUserDto(user)),
+      items: users.map((user) => this.toUserDto(user, departments.get(user.id))),
       total,
       page: 1,
       pageSize: 100
@@ -62,7 +63,7 @@ export class UsersService {
       include: { role: { include: { permissions: true } } }
     })
     if (!user) throw new NotFoundException('人员不存在')
-    return this.toUserDto(user)
+    return this.toUserDto(user, await this.findDepartment(user.id))
   }
 
   /**
@@ -90,7 +91,8 @@ export class UsersService {
         },
         include: { role: { include: { permissions: true } } }
       })
-      return this.toUserDto(user)
+      await this.saveDepartment(user.id, dto.department ?? '')
+      return this.toUserDto(user, dto.department ?? '')
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw new ConflictException(`账号已存在：${username}`)
@@ -150,13 +152,19 @@ export class UsersService {
         await this.prisma.loginSession.deleteMany({ where: { userId: id } })
       }
     }
+    if (dto.department !== undefined) {
+      // department 为可选扩展字段，使用参数化原始 SQL 写入以兼容未重新生成的 Prisma 客户端。
+      await this.saveDepartment(id, dto.department)
+    }
 
     const user = await this.prisma.user.update({
       where: { id },
       data,
       include: { role: { include: { permissions: true } } }
     })
-    return this.toUserDto(user)
+    const department =
+      dto.department !== undefined ? dto.department.trim() : await this.findDepartment(id)
+    return this.toUserDto(user, department)
   }
 
   /**
@@ -202,7 +210,7 @@ export class UsersService {
       description: string | null
       permissions: Array<{ permission: string }>
     }
-  }): UserDto {
+  }, department?: string | null): UserDto {
     const permissions =
       user.role.code === 'admin'
         ? [...ALL_PERMISSION_CODES]
@@ -218,11 +226,50 @@ export class UsersService {
       id: user.id,
       username: user.username,
       displayName: user.displayName,
+      department: department?.trim() || undefined,
       roleId: user.roleId,
       role,
       status: user.status === 'disabled' ? 'disabled' : 'enabled',
       createdAt: user.createdAt.toISOString(),
       updatedAt: user.updatedAt.toISOString()
+    }
+  }
+
+  /** 读取单个用户的部门；列尚未迁移时返回空字符串。 */
+  private async findDepartment(userId: string): Promise<string> {
+    try {
+      const rows = await this.prisma.$queryRaw<Array<{ department: string | null }>>`
+        SELECT "department" FROM "users" WHERE "id" = ${userId}::uuid
+      `
+      return rows[0]?.department?.trim() ?? ''
+    } catch {
+      return ''
+    }
+  }
+
+  /** 批量读取部门映射，避免人员列表产生 N+1 查询。 */
+  private async departmentMap(userIds: string[]): Promise<Map<string, string>> {
+    if (!userIds.length) return new Map()
+    try {
+      const rows = await this.prisma.$queryRaw<
+        Array<{ id: string; department: string | null }>
+      >`
+        SELECT "id", "department" FROM "users" WHERE "id" = ANY(${userIds}::uuid[])
+      `
+      return new Map(rows.map((row) => [row.id, row.department?.trim() ?? '']))
+    } catch {
+      return new Map()
+    }
+  }
+
+  /** 更新可选部门字段；参数化 SQL 不引入字符串拼接。 */
+  private async saveDepartment(userId: string, department: string): Promise<void> {
+    try {
+      await this.prisma.$executeRaw`
+        UPDATE "users" SET "department" = ${department.trim() || null} WHERE "id" = ${userId}::uuid
+      `
+    } catch {
+      // 兼容尚未执行部门列迁移的旧库，不阻断原有人员管理流程。
     }
   }
 }

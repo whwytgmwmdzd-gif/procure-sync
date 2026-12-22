@@ -62,6 +62,8 @@ export interface UserDto {
   username: string
   /** 显示名称 */
   displayName: string
+  /** 所属部门，用于知识库等部门级权限判断 */
+  department?: string
   /** 角色 ID */
   roleId: string
   /** 角色信息 */

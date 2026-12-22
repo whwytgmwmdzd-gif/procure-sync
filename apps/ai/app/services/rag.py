@@ -15,6 +15,7 @@ from app.services.documents import (
     search_documents,
 )
 from app.services.embedding import EmbeddingProvider
+from app.services.knowledge_access import AccessContext
 from app.services.query_rewrite import rewrite_query
 from app.services.rerank import create_reranker, rerank_hits
 
@@ -39,6 +40,7 @@ async def retrieve_sources(
     settings: Settings | None = None,
     http: httpx.AsyncClient | None = None,
     history: list[ChatMessage] | None = None,
+    access: AccessContext | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """返回用于提示词的片段和可展示给前端的来源摘要。
 
@@ -53,7 +55,7 @@ async def retrieve_sources(
     reranker = create_reranker(settings, http)
     # 精排需要更多候选时扩大召回窗口；未启用精排时完全保持原有 top_k 召回。
     recall_k = max(top_k, settings.rerank_candidates) if reranker and settings else top_k
-    results = await _search_variants(pool, provider, variants, recall_k)
+    results = await _search_variants(pool, provider, variants, recall_k, access)
     hits = results[0] if len(results) == 1 else merge_ranked_lists(results, recall_k)
     selected: list[dict[str, Any]] = []
     used_chars = 0
@@ -106,11 +108,16 @@ async def _search_variants(
     provider: EmbeddingProvider,
     variants: list[str],
     recall_k: int,
+    access: AccessContext | None = None,
 ) -> list[list[dict[str, Any]]]:
     """按检索式顺序召回候选；保持顺序以便多查询融合时稳定复现。"""
     results: list[list[dict[str, Any]]] = []
     for variant in variants:
-        result = await search_documents(pool, provider, variant, recall_k)
+        if access is None:
+            # 保持旧调用方签名兼容，未传访问上下文时仍由 SQL 限制为全员可见。
+            result = await search_documents(pool, provider, variant, recall_k)
+        else:
+            result = await search_documents(pool, provider, variant, recall_k, access=access)
         results.append(result["hits"])
     return results
 

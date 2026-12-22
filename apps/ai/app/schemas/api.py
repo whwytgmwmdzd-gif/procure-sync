@@ -264,6 +264,130 @@ class DocumentResponse(BaseModel):
     embedding_provider: str = Field(description="生成向量的提供方标识")
 
 
+class KnowledgeDocumentCreate(BaseModel):
+    """新建知识库文档的 JSON 参数；文件上传走 multipart 兼容入口。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str = Field(min_length=1, max_length=500, description="文档文件名")
+    content: str = Field(min_length=1, max_length=10000000, description="UTF-8 文档正文")
+    content_type: str = Field(
+        default="text/plain",
+        max_length=200,
+        description="正文媒体类型，上传文件时由服务器按文件类型推导",
+    )
+    chunk_size: int | None = Field(
+        default=None,
+        ge=50,
+        le=10000,
+        description="切块字符数；为空时使用服务默认配置",
+    )
+    overlap: int | None = Field(
+        default=None,
+        ge=0,
+        le=9999,
+        description="相邻切块重叠字符数；为空时使用服务默认配置",
+    )
+    version: str = Field(default="", max_length=64, description="业务版本标签")
+    department: str = Field(default="", max_length=128, description="文档归属部门")
+    visibility_scope: Literal["all", "roles", "departments"] = Field(
+        default="all",
+        description="适用范围：all 全员、roles 按角色、departments 按部门",
+    )
+    visibility_roles: list[str] = Field(
+        default_factory=list,
+        description="按角色限制时允许访问的角色编码",
+    )
+    visibility_departments: list[str] = Field(
+        default_factory=list,
+        description="按部门限制时允许访问的部门名称",
+    )
+    effective_from: str | None = Field(
+        default=None,
+        max_length=64,
+        description="生效时间，支持 YYYY-MM-DD 或 ISO 8601",
+    )
+    expires_at: str | None = Field(
+        default=None,
+        max_length=64,
+        description="失效时间，支持 YYYY-MM-DD 或 ISO 8601",
+    )
+    meta: dict[str, Any] = Field(
+        default_factory=dict,
+        description="标题、标签等扩展元数据；保留既有版本与摘要字段",
+    )
+
+
+class KnowledgeDocumentUpdate(BaseModel):
+    """编辑知识库文档的 JSON 参数；未提交字段保持原值。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str | None = Field(default=None, max_length=500, description="新的文件名")
+    content: str | None = Field(
+        default=None,
+        max_length=10000000,
+        description="新的正文；不传时仅修改元数据并生成新版本",
+    )
+    content_type: str | None = Field(default=None, max_length=200, description="媒体类型")
+    chunk_size: int | None = Field(default=None, ge=50, le=10000, description="切块字符数")
+    overlap: int | None = Field(default=None, ge=0, le=9999, description="重叠字符数")
+    department: str | None = Field(default=None, max_length=128, description="归属部门")
+    visibility_scope: Literal["all", "roles", "departments"] | None = Field(
+        default=None,
+        description="适用范围；不传时保持原值",
+    )
+    visibility_roles: list[str] | None = Field(
+        default=None,
+        description="按角色限制时的角色编码列表",
+    )
+    visibility_departments: list[str] | None = Field(
+        default=None,
+        description="按部门限制时的部门列表",
+    )
+    effective_from: str | None = Field(
+        default=None,
+        max_length=64,
+        description="生效时间；显式传空字符串表示清空",
+    )
+    expires_at: str | None = Field(
+        default=None,
+        max_length=64,
+        description="失效时间；显式传空字符串表示清空",
+    )
+    meta: dict[str, Any] | None = Field(
+        default=None,
+        description="需要合并到既有元数据的扩展字段",
+    )
+
+
+class KnowledgeReviewRequest(BaseModel):
+    """审核通过或驳回请求；驳回后文档自动回到草稿。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["approved", "rejected"] = Field(description="审核结论")
+    comment: str = Field(default="", max_length=1000, description="审核意见")
+
+
+class KnowledgeRollbackRequest(BaseModel):
+    """回滚到既有版本号；服务端会生成新的发布版本。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version_no: int = Field(ge=1, description="要恢复的历史版本号")
+    reason: str = Field(default="", max_length=500, description="回滚原因")
+
+
+class KnowledgeReindexRequest(BaseModel):
+    """重建索引参数；不传切块参数时沿用当前版本设置。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    chunk_size: int | None = Field(default=None, ge=50, le=10000, description="新的切块字符数")
+    overlap: int | None = Field(default=None, ge=0, le=9999, description="新的重叠字符数")
+
+
 class SearchRequest(BaseModel):
     """调试检索限制返回数量，避免一次读出整个知识库。"""
 

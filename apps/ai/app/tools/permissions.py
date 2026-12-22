@@ -15,6 +15,8 @@ QUOTATION_READ = "quotation:read"
 INVOICE_READ = "invoice:read"
 PAYMENT_READ = "payment:read"
 APPROVAL_READ = "approval:read"
+KNOWLEDGE_VIEW = "knowledge:view"
+KNOWLEDGE_MANAGE = "knowledge:manage"
 
 # 申请人能力与采购页面保持一致：可查库存、供应商和本人申请，可发起申请。
 APPLICANT_PERMISSIONS = frozenset(
@@ -38,6 +40,8 @@ ADMIN_PERMISSIONS = APPROVER_PERMISSIONS | {
     SUPPLIER_CREATE,
     MATERIAL_CREATE,
     PURCHASE_ORDER_CREATE,
+    KNOWLEDGE_VIEW,
+    KNOWLEDGE_MANAGE,
 }
 # 测试与评估可显式传入全部权限，避免绕过生产角色解析。
 ALL_PERMISSIONS = ADMIN_PERMISSIONS
@@ -65,6 +69,8 @@ NEST_PERMISSION_MAP: dict[str, str] = {
     "approvals:view": APPROVAL_READ,
     "approvals:approve": APPROVAL_READ,
     "approvals:reject": APPROVAL_READ,
+    "knowledge:view": KNOWLEDGE_VIEW,
+    "knowledge:manage": KNOWLEDGE_MANAGE,
 }
 
 
