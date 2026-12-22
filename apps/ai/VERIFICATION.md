@@ -88,9 +88,21 @@ health 实际返回 HTTP 200：
 - 当前 AI 接口用于本机/受控内网联调；工具把浏览器 `Authorization` 转发给 NestJS，由业务服务判断权限。日志查询新增管理员会话校验，聊天与文档接口尚未统一鉴权，文档所有权与检索权限仍未实现。
 - 哈希向量仅验证完整链路，真实 embedding 质量未评估；真实模型工具调用已用本机网关验证一次，未做多模型、多轮回归。
 - RAG 批量灌库、增量更新已具备检索注入，文档管理与增量同步尚未实现。
-- Agent 已有 4 个白名单工具、5 次调用上限、30 秒整轮超时、8 秒工具超时和一次性确认 token；多工具并行、对话记忆、工具权限矩阵和确认凭证共享存储尚未实现。
+- Agent 已有 5 个白名单工具、5 次调用上限、30 秒整轮超时、8 秒工具超时和一次性确认 token；角色权限矩阵与确认凭证共享存储已于 2026-12-07 补齐，多工具并行与对话记忆仍未实现。
 - 评估集为确定性 mock 场景，尚未建立真实模型召回率、回答正确性、提示注入、性能和额度评估。
 - 原有未提交的 RAG/知识库改动已先单独提交为 `1133f18`，Agent 改动在其后作为干净增量提交。
+
+## 工具权限矩阵与共享确认存储（2026-12-07）
+
+- `app/tools/permissions.py` 定义权限点与角色映射：`admin`、`approver` 拥有 `approval:read`，普通角色按申请人能力处理；匿名会话得到空权限集。
+- `/api/ai/chat` 用当前 `Authorization` 调 NestJS `/auth/session` 解析角色，只把可用工具声明发给模型；`ToolRuntime.execute` 再校验一次，越权调用返回 `forbidden_tool` 且不会触达业务接口。会话校验设 3 秒独立超时，失败时降级为通用问答。
+- 新增只读工具 `list_pending_approvals`，调用 NestJS `/approvals/pending`，作为权限矩阵的首个差异化能力。
+- `ai.confirmations` 增加 `token_hash` 主键、`authorization_hash`、payload/preview、`expires_at` 与过期索引；令牌和登录凭据只存 SHA-256 摘要，`DELETE ... RETURNING` 保证单次消费。`POST /api/ai/confirm` 会重新读取角色后再创建申请。
+- `python -m app.db.init` 幂等执行成功，AI schema 由 5 张表扩展为 6 张表；health 返回 `status=ok, db_ok=true, llm_configured=true`。
+- `ruff check .` 通过；单元测试 23 passed、4 skipped；`AI_RUN_DB_TESTS=1` 时数据库用例 4 passed，其中两个 `ConfirmationStore` 实例共享连接池，验证跨实例消费、账号不匹配拒绝、重复消费失效和过期拒绝。
+- 真实管理员会话实测“查询当前待审批的采购申请”：SSE 依次返回 `tool_call`、`tool_result`、`token`，工具名为 `list_pending_approvals`，无 `forbidden` 与登录告警。
+- 匿名会话实测通用问答仍返回 200 与 `token` 流；无可用工具时请求体省略 `tools` 字段，避免部分兼容网关拒绝空数组。
+- 未验证：真实普通角色账号的 HTTP 链路、审批待办业务数据正确性、浏览器端工具卡片展示（本轮未改前端）。
 
 ## LangGraph 编排与检查点（2026-12-09）
 
@@ -103,3 +115,42 @@ health 实际返回 HTTP 200：
 - SSE 契约保留 `token`、`tool_call`、`tool_result`、`sources`、`warning`、`error` 与 `[DONE]`；新增旧前端可忽略的 `thread`、`node` 事件，确认卡片仍从 `tool_result.confirmation` 取得 token。
 - `/api/ai/confirm` 现在消费 token、复检角色并恢复图，由 `apply_confirmation` 调用 NestJS 创建；`/api/ai/cancel` 消费 token 后以 `cancelled` 恢复图，不写业务表。旧版无 `thread_id` 的凭证保留直接创建兼容路径。
 - 未验证：真实模型在 LangGraph 下的完整回归、浏览器端多轮 `thread` 事件联调、检查点保留/清理策略、低端设备性能和多工具并行。
+
+## 会话持久化与历史恢复（2026-12-16）
+
+- `ai.sessions` 增加 `user_id`、`title`、`updated_at` 和用户更新时间索引；`ai.messages` 继续保存 user/assistant 消息及 `sources`、`warning` 等 JSON 元数据，旧匿名会话不会出现在登录账号历史中。
+- 新增 `ConversationStore` 和 `GET/DELETE /api/ai/conversations` 接口；列表、详情、删除均先通过当前 Bearer Token 调 NestJS `/api/auth/session`，不能跨账号读取或删除。
+- `/api/ai/chat` 首次返回的 `thread` 事件与会话 UUID 一致，后续轮次复用同一 UUID；n8n 分支继续把它转换成稳定 `threadId`，使 `Postgres Chat Memory` 在页面刷新后恢复上下文。
+- 用户消息在本轮流开始前保存，助手消息在发送 `[DONE]` 前保存；客户端中止、超时或异常时也会尽力落库。连续相同用户问题的重试不会重复写入，一次性确认 Token 不持久化。
+- `ruff` 通过；单元测试 `42 passed, 7 skipped`，新增接口隔离、登录校验、聊天落库顺序和真实数据库会话存取用例；Web 与 API 生产构建、Compose 配置校验通过。
+- 未验证：真实浏览器刷新后的历史恢复、普通账号之间的界面级隔离、n8n execution 中的新会话 `threadId` 记录，以及历史会话删除后的旧 n8n 记忆清理策略。
+
+## 可靠性、任务回执与检索硬化（2026-12-22）
+
+- 写入确认新增 `idempotencyKey`；业务侧 `purchase_requests.idempotency_key` 加唯一索引，重复提交返回原单。确认超时、5xx 或网络中断统一返回 `write_unknown`，提示到业务列表核对。
+- LangGraph 新增模型调用上限 8、图步数上限 12、重复工具调用指纹拦截和 `done` 事件；`done` 回传 `stop_reason`、工具次数、模型次数与步数。
+- 新增 `ai.tasks` 串联线程、消息、工具回执与最终单号；`ai.tool_traces` 补 `result_ref`、`source_scope`、`observed_at`。知识片段标 `[K1]`、业务回执标 `[D1]`，来源分层展示。
+- 模型调用迁入 `app/llm` 适配器端口，提示词迁入 `app/prompts` 并带版本；`ai.tasks.prompt_version` 记录当轮版本。
+- 文档支持 `version`、`effective_from`、`sha256`，检索按生效期过滤；`pg_trgm` 词法召回与向量结果使用 RRF 融合，扩展不可用时回退纯向量。
+- 新增订单、报价、发票、付款、库存流水只读工具；实际会话 `permissions` 优先映射 AI 工具权限。转人工条件扩展为金额、缺价、重复物料、明细过多和数量异常。
+- 新增 `GET/PUT /api/ai/preferences` 与 `ai.user_preferences`，只保存 `response_style`、`use_markdown` 白名单偏好，并在系统提示中生效。
+- 验证：`ruff check apps/ai` 通过；AI 测试 `60 passed, 7 skipped`；评估集 `20/20`；API `tsc --noEmit` 与 Web `vue-tsc --noEmit` 通过；`python -m app.db.init` 成功，实测 `ai.tasks`、`ai.user_preferences` 可查询。
+- 未验证：真实模型对新增五个业务工具和多轮偏好的完整回归、100 条以上列表的服务端筛选、偏好设置的前端入口与浏览器联调。
+
+## 对话历史窗口与摘要压缩（2026-12-22）
+
+- `/chat` 进入图前按 `AI_CHAT_MAX_MESSAGES`（默认 16）和 `AI_CHAT_MAX_CHARS`（默认 12000）裁剪历史，窗口以用户消息开头。
+- 被移出的较早轮次压缩成摘要，按会话写入 `ai.sessions.meta.history`；用前缀指纹复用缓存，历史未变化时不重复调用模型。
+- 摘要走统一 `ChatAdapter.complete_chat`，超时由 `AI_CHAT_SUMMARY_TIMEOUT_SECONDS`（默认 6 秒）控制；失败时退回确定性截取摘要，不阻塞问答。
+- 摘要只注入 system 提示，`ai.messages` 仍保存完整历史；n8n 后端只裁剪消息，不额外调用摘要模型。
+- 验证：`pytest tests/test_history.py tests/test_conversations.py` 为 `11 passed`；全量 `pytest` 为 `69 passed, 7 skipped`；`ruff check app tests` 通过。
+- 未验证：真实模型下的滚动摘要质量、接近 30000 字符的单条消息，以及浏览器端长会话实测。
+
+## 聊天切回 Python 与 n8n 通知单一化（2026-12-22）
+
+- `.env` 改为 `AI_AGENT_BACKEND=python`，`docker-compose.n8n.yml` 显式注入同一默认值；实测容器内 `Settings().agent_backend` 为 `python`，`/api/ai/chat` 返回 `thread`、`token` 和 Python 分支独有的 `done` 事件，未出现 `n8n_failed`。
+- n8n 数据卷中只保留 `procure-approval-notify` 一个已发布工作流；`procure-assistant-webhook`、原生 Agent 和 Web Bridge 三个聊天工作流全部取消发布，JSON 归档到 `n8n/workflows/archive/`。
+- 新增 `ai.approval_notifications` 与两个内部桥接接口：`/api/ai/notifications/approvals/filter`、`/api/ai/notifications/approvals/record`，只接受 `X-Bridge-Token`。
+- 通知工作流实测：桩服务返回 1 条待审批时完整执行「登录 -> 查询 -> 去重 -> 摘要 -> 发送 -> 登记」；第二次执行在「无新待审批」结束，桩服务计数不增加，确认持久化去重生效。
+- 验证：`ruff check app tests` 通过；通知专项测试 `3 passed`；全量 AI 测试 `72 passed, 7 skipped`；`/api/ai/health` 返回 `status=ok`；n8n 工作流状态查询 `active_total=1`。
+- 未验证：真实通知渠道（企业微信/钉钉/邮件）的最终到达效果，以及 `N8N_NOTIFY_WEBHOOK_URL` 为空时的长期静默跳过是否符合验收预期。

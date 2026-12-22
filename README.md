@@ -175,7 +175,7 @@ pnpm --filter api db:studio         # 打开 Prisma Studio
 
 ### 独立首页与管理后台
 
-登录后默认进入「采购协同中心」`/`，首页不显示后台侧栏。点击右上角「进入管理后台」进入 `/admin`（转到 `/dashboard`），管理后台顶栏可返回首页；已有业务地址保持可用，旧 `/operations` 转到首页。普通账号显示欢迎与业务入口，经营数据及 CSV 导出仅管理员/审批员可用。
+登录后默认进入「采购协同中心」`/`，首页不显示后台侧栏。点击右上角「进入管理后台」进入 `/admin`（转到 `/dashboard`），管理后台顶栏可返回首页；已有业务地址保持可用，旧 `/operations` 转到首页。普通账号显示欢迎与业务入口，经营数据及 CSV 导出仅管理员及具备审批查看权限的审批/审计角色可用。
 
 首页提供真实数据驱动的 Three.js 库存示意、ECharts 趋势与订单分布、供应商排行、库存/逾期到货提醒及审批轨迹。图形不是实测库位，具体统计口径、限制和项目演示步骤见 `docs/portfolio-guide.md`。
 
@@ -190,6 +190,7 @@ pnpm --filter api db:studio         # 打开 Prisma Studio
 
 - 工作台：一次请求聚合 7 阶段数量、金额汇总、申请状态分布、近 7 天趋势与最近申请（`GET /api/dashboard/summary`）。
 - 审批中心：真实待审批列表（`GET /api/approvals/pending`）、审批历史（`GET /api/approvals/records`），支持通过/驳回并回写状态。
+- 人员与权限：系统管理 → 人员管理支持按“业务模块 → 具体按钮”配置角色权限；内置系统管理员、采购主管、采购审批人、部门负责人、采购专员、仓库管理员、应付会计、出纳、财务主管 / 审计、主数据管理员与普通员工共 11 个角色。
 - 飞书通知：申请提交与审批结果推送 interactive 卡片，支持自定义机器人签名校验；webhook 未配置时静默跳过，发送失败只记日志，不阻塞业务事务。
 - 前端视觉：统一主题变量、可收起分组侧边栏、卡片式工作台与状态可视化。
 
@@ -203,7 +204,7 @@ pnpm --filter api db:studio         # 打开 Prisma Studio
 
 ## AI 服务与助手入口
 
-新增 `apps/ai`（Python 3.11+ / FastAPI / Pydantic v2 / LangGraph），提供 `/api/ai/health`、流式 `/chat`、文档上传 `/documents` 和向量检索 `/search`。采购协同中心与后台右下角均可打开 AI 助手，支持多轮、增量输出、工具调用、写操作确认和停止生成；现有采购流程与权限规则不变。
+新增 `apps/ai`（Python 3.11+ / FastAPI / Pydantic v2 / LangGraph），提供 `/api/ai/health`、流式 `/chat`、历史会话、文档上传 `/documents` 和向量检索 `/search`。采购协同中心与后台右下角均可打开 AI 助手，支持多轮、增量输出、工具调用、写操作确认、停止生成和刷新后恢复历史；现有采购流程与权限规则不变。
 
 本地先在根目录创建 `.env`，执行 `docker compose up -d postgres` 准备支持 pgvector 的 PostgreSQL 16。随后执行：
 
@@ -217,9 +218,11 @@ python -m venv .venv
 
 Linux/macOS 将 `.venv\Scripts\python` 换成 `.venv/bin/python`。根目录 `pnpm dev` 仍只启动 Web/API，AI 独立运行。数据库初始化可重复执行，只新增 `ai` schema 下的文档、确认和调用日志表；LangGraph 检查点表在 AI 服务启动时幂等创建。所有 AI 表都不参与 Prisma 的 public 业务表迁移。
 
-在 `.env` 配置 `AI_LLM_BASE_URL`、`AI_LLM_API_KEY`、`AI_LLM_MODEL` 后可真实对话；无 Key 仍能启动，聊天返回明确错误帧。`AI_EMBEDDING_BASE_URL`、`AI_EMBEDDING_API_KEY`、`AI_EMBEDDING_MODEL` 全空时采用仅供联调的本地哈希向量，填写真实接口时需三项齐全。`AI_EMBEDDING_DIM` 默认 1024，`AI_KB_TOP_K` / `AI_KB_MIN_SIMILARITY` 默认 3 / 0.45；`AI_DATABASE_URL` 优先，否则复用 `DATABASE_URL`。`AI_CHUNK_SIZE` / `AI_CHUNK_OVERLAP` 默认 800 / 120 字符。聊天默认检索知识库并返回引用来源，可用 `use_knowledge_base=false` 关闭。完整配置、接口 curl、表结构及限制见 [apps/ai/README.md](apps/ai/README.md)。
+在 `.env` 配置 `AI_LLM_BASE_URL`、`AI_LLM_API_KEY`、`AI_LLM_MODEL` 后可真实对话，`AI_LLM_PROVIDER` 默认 `openai_compat`；无 Key 仍能启动并进入明确标记的演示模式。`AI_AGENT_MAX_MODEL_CALLS` / `AI_AGENT_MAX_STEPS` 默认 8 / 12，`AI_HANDOFF_AMOUNT_THRESHOLD` 默认 50000，达到阈值或出现缺价、重复物料、异常数量时提示转人工复核。`AI_EMBEDDING_BASE_URL`、`AI_EMBEDDING_API_KEY`、`AI_EMBEDDING_MODEL` 全空时采用仅供联调的本地哈希向量，填写真实接口时需三项齐全。`AI_EMBEDDING_DIM` 默认 1024，`AI_KB_TOP_K` / `AI_KB_MIN_SIMILARITY` 默认 3 / 0.45；`AI_DATABASE_URL` 优先，否则复用 `DATABASE_URL`。`AI_CHUNK_SIZE` / `AI_CHUNK_OVERLAP` 默认 800 / 120 字符。聊天默认检索知识库并返回引用来源，可用 `use_knowledge_base=false` 关闭。每轮历史默认保留最近 16 条且不超过 12000 字符，更早轮次压缩成摘要，`AI_CHAT_*` 可调；完整配置、接口 curl、表结构及限制见 [apps/ai/README.md](apps/ai/README.md)。
 
-本地前端直接请求 `http://localhost:8000`，可在 `apps/web/.env` 设置 `VITE_AI_BASE_URL`；Vue 不经过 NestJS 转发 AI，工具再由 FastAPI 带当前 `Authorization` 回调 NestJS。跨域部署相应配置 `AI_CORS_ORIGINS`。Compose 执行 `docker compose up --build -d` 会启动 AI 并初始化表，默认端口 8000，Web 构建默认通过 Nginx `/api/ai/` 同源转发 SSE。更改 `VITE_AI_BASE_URL` 后需重建 Web 镜像；已有数据库更新为 pgvector 镜像前应备份并保留数据卷。
+本地前端直接请求 `http://localhost:8000`，可在 `apps/web/.env` 设置 `VITE_AI_BASE_URL`；Vue 不经过 NestJS 转发 AI，工具再由 FastAPI 带当前 `Authorization` 回调 NestJS。`GET /api/ai/conversations`、`GET/DELETE /api/ai/conversations/{id}` 只在登录后返回当前账号的历史，会话 UUID 同时作为 LangGraph 检查点的 thread 标识。跨域部署相应配置 `AI_CORS_ORIGINS`。Compose 执行 `docker compose up --build -d` 会启动 AI 并初始化表，默认端口 8000，Web 构建默认通过 Nginx `/api/ai/` 同源转发 SSE。更改 `VITE_AI_BASE_URL` 后需重建 Web 镜像；已有数据库更新为 pgvector 镜像前应备份并保留数据卷。
+
+聊天链路固定使用 Python/LangGraph（`AI_AGENT_BACKEND=python`）。n8n 只保留一个已启用的「采购审批待办通知」工作流：每 30 分钟查询待审批，通过 `ai.approval_notifications` 去重后发送到 `N8N_NOTIFY_WEBHOOK_URL`；原聊天工作流已归档到 `n8n/workflows/archive/`，不再参与对话。配置和手动验证命令见 [docs/n8n.md](docs/n8n.md)。
 
 AI 当前为内网开发骨架，尚未接入文档权限与完整的生产审计。LangGraph 负责编排、状态和人工确认恢复，检查点只写 `ai` schema；采购数据仍只能通过 NestJS HTTP 接口读取。图结构、状态字段、检查点表、`interrupt/resume` 和未完成项见 [docs/langgraph-agent.md](docs/langgraph-agent.md)。
 
