@@ -154,3 +154,26 @@ health 实际返回 HTTP 200：
 - 通知工作流实测：桩服务返回 1 条待审批时完整执行「登录 -> 查询 -> 去重 -> 摘要 -> 发送 -> 登记」；第二次执行在「无新待审批」结束，桩服务计数不增加，确认持久化去重生效。
 - 验证：`ruff check app tests` 通过；通知专项测试 `3 passed`；全量 AI 测试 `72 passed, 7 skipped`；`/api/ai/health` 返回 `status=ok`；n8n 工作流状态查询 `active_total=1`。
 - 未验证：真实通知渠道（企业微信/钉钉/邮件）的最终到达效果，以及 `N8N_NOTIFY_WEBHOOK_URL` 为空时的长期静默跳过是否符合验收预期。
+
+## RAG 查询改写、精排与检索评测（2026-12-22）
+
+- 新增 `app/services/query_rewrite.py`：复用现有 OpenAI 兼容 `ChatAdapter`，结合最近 4 条历史做指代消解并生成 2~3 条检索式；JSON 解析兼容代码围栏和尾部多余对象，超时、未配置、HTTP 异常或输出非法时静默回退原始 query。
+- 新增 `app/services/rerank.py`：`Reranker` 协议、HTTP 精排（SiliconFlow / TEI 双协议重试）和本地 ONNX CrossEncoder；对前 20 条候选精排取 Top K，失败、超时或模型缺失时回退 RRF 并记录 `WARNING` 日志。
+- `app/services/rag.py` 在阈值过滤前后分别复用多查询 RRF 与精排；开关关闭时只调用一次原混合检索，`AI_KB_TOP_K`、`AI_KB_MIN_SIMILARITY`、`LEXICAL_MIN_SIMILARITY`、`sources` 字段与 SSE 事件保持不变。
+- 新增 `corpus.yaml`（36 份新制度 + 6 份现有知识库，共 42 份，带版本/生效时间/部门元数据）和 `rag_queries.yaml`（80 条查询：单轮 40、关键词 15、多轮 15、跨文档 10；46 条带参考要点）；`rewrite_cache.json` 保存真实模型改写结果，使 rewrite/full 离线可复现。
+- 新增 `scripts/rag_eval.py` 与 `scripts/rag_answer_eval.py`：内存索引复用 `_merge_hits` / `merge_ranked_lists`，支持 baseline / rewrite / rerank / full；指标为 Recall@3、Recall@5、MRR、nDCG@5。
+
+检索实测（Windows 本机，向量 `bge-m3-cpu` 1024 维，改写 `custom/mimo-v2.6-flash` 缓存，精排 `Xenova/bge-reranker-base` INT8 ONNX；42 份文档 / 49 个片段 / 80 条查询）：
+
+| 模式 | Recall@3 | Recall@5 | MRR | nDCG@5 |
+| --- | --- | --- | --- | --- |
+| baseline | 0.9375 | 0.9563 | 0.9213 | 0.9234 |
+| rewrite | 0.9437 | 0.9625 | 0.9587 | 0.9441 |
+| rerank | 0.9500 | 0.9688 | 0.9479 | 0.9455 |
+| full | 0.9750 | 0.9938 | 0.9490 | 0.9540 |
+
+- 多轮指代 Recall@3 从 baseline 0.7333 提升到 full 0.9333；跨文档 rewrite-only 出现稀释（0.9000→0.7500），rerank/full 恢复到 0.9000。
+- 答案正确率：24 条平衡抽样中完成 23 条（q052 评判超时），baseline 20/23（87.0%），full 21/23（91.3%）；full 更好 8 条、baseline 更好 2 条、平局 13 条。回答与评判使用同一模型，存在自偏好和位置偏差。
+- 离线基础评测已验证可强制 `--embedding hash` 运行，不依赖外网；真实向量与精排模型均来自本机缓存，模型权重不入库。
+- 验证：`ruff check .` 通过；`pytest` 为 `94 passed, 7 skipped`；`python scripts/rag_eval.py --modes baseline,rewrite,rerank,full` 生成 `docs/rag-eval.md`；`python scripts/rag_answer_eval.py --limit 24` 生成 `docs/rag-answer-eval.md`。
+- 未验证：HTTP 精排对真实 TEI / SiliconFlow 服务的成功率与鉴权；生产 PostgreSQL + pgvector 下多查询并发召回的执行计划；本地 CrossEncoder 在低端 CPU 和高并发下的延迟；改写与精排未接入 n8n 分支。

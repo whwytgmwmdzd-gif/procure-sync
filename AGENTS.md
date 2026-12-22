@@ -418,3 +418,8 @@ packages/shared     前后端共享的 DTO 类型（仅类型，不含运行时�
 - 任务拆分：先核对普通员工角色的实际权限与经营概览入口，确认角色拥有 `dashboard:view` 但缺少 `approvals:view`，再将总览查看与经营导出权限拆开，并修正无审批权限用户的快捷入口。
 - AI 生成：`dashboard.controller.ts` 将 `/dashboard/operations` 入口改为 `dashboard:view`，经营导出继续保留 `approvals:view`；`user.ts` 的 `canViewOperations` 改读 `dashboard:view`；`OperationsView.vue` 的待审批、待入库和审批动态链接按当前用户权限跳转至申请、订单、库存或后台。
 - 审查修改：核对普通员工角色拥有 14 项权限，其中 `dashboard:view=true`、`approvals:view=false`；使用临时普通员工会话实测经营概览接口返回 200、经营导出返回 403，临时会话已删除。API 类型检查、Nest 构建、Web 类型检查、Vite 生产构建通过，未部署服务器、未提交 Git。
+
+### RAG 查询改写、精排与检索评测
+- 任务拆分：先保持现有 SSE、确认链路和阈值语义不变，新增可开关的查询改写与精排；再补 42 份制度语料、80 条带 gold 标注的查询和离线评测脚本；最后跑四种模式、答案正确率与单测并更新文档。
+- AI 生成：`query_rewrite.py`、`rerank.py`、`retrieval_metrics.py`、`documents.merge_ranked_lists`、`rag.retrieve_sources` 的可选增强分支；`tests/eval/corpus.yaml`、`rag_queries.yaml`、`rewrite_cache.json`、`scripts/rag_eval.py`、`scripts/rag_answer_eval.py`、`docs/rag-eval.md`、`docs/rag-answer-eval.md` 与 `docs/rag-upgrade.md`。
+- 审查修改：修正模型把多轮问题直接回答成制度条款的问题，加入禁令与少样本后改写稳定输出 JSON；修正本地 ONNX 模型位于 `onnx/` 子目录的查找；将精排默认超时调整到 15 秒以适配 CPU 推理。实测 80 条查询 full 的 Recall@3 0.9750、Recall@5 0.9938、nDCG@5 0.9540；答案正确率 baseline 20/23、full 21/23。`pytest` 94 passed、7 skipped，`ruff check .` 与 `docker compose config --quiet` 通过。

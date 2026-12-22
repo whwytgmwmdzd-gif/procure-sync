@@ -86,6 +86,17 @@ Linux/macOS 使用 `.venv/bin/python`。也可使用 `uv venv --python 3.11`、`
 | `AI_EMBEDDING_DIM` | `1024`，范围 1–2000，与 `vector(N)`、HNSW 索引一致 |
 | `AI_KB_TOP_K` | `3`，单轮最多注入的知识库片段数 |
 | `AI_KB_MIN_SIMILARITY` | `0.45`，低于该余弦相似度的片段不进入提示词 |
+| `AI_QUERY_REWRITE_ENABLED` | `false`；开启后复用 `AI_LLM_*` 做指代消解与 2~3 条检索式扩展 |
+| `AI_QUERY_REWRITE_TIMEOUT_SECONDS` | `12`；超时、失败或输出非法 JSON 时静默回退原问题 |
+| `AI_QUERY_REWRITE_MAX_QUERIES` | `3`；单轮最多使用的检索式数量 |
+| `AI_QUERY_REWRITE_HISTORY_MESSAGES` | `4`；送入改写模型的最近历史消息条数 |
+| `AI_RERANK_ENABLED` | `false`；开启后对混合召回前 `AI_RERANK_CANDIDATES` 条精排 |
+| `AI_RERANK_PROVIDER` | `none`；可选 `http`（TEI / SiliconFlow）或 `local`（ONNX CrossEncoder） |
+| `AI_RERANK_CANDIDATES` | `20`；粗排送入精排的候选数 |
+| `AI_RERANK_TIMEOUT_SECONDS` | `15`；超时或失败时回退 RRF 顺序并记录日志 |
+| `AI_RERANK_BASE_URL` / `AI_RERANK_API_KEY` / `AI_RERANK_MODEL` | HTTP 精排地址、密钥与模型名 |
+| `AI_RERANK_MODEL_PATH` | 本地 ONNX 模型目录，需安装 `pip install -e ".[rerank]"` |
+| `AI_RERANK_BATCH_SIZE` / `AI_RERANK_MAX_LENGTH` | 本地精排批大小与最大输入长度，默认 `8` / `512` |
 | `AI_DATABASE_URL` | 优先使用此连接串，否则复用 `DATABASE_URL`，自动去掉 Prisma 的 `schema` 参数 |
 | `AI_CHUNK_SIZE` / `AI_CHUNK_OVERLAP` | `800` / `120`，单位是字符，重叠必须小于块大小 |
 | `AI_MAX_UPLOAD_BYTES` | `10485760`，默认最大 10 MiB，最多 2000 个片段 |
@@ -105,6 +116,14 @@ Linux/macOS 使用 `.venv/bin/python`。也可使用 `uv venv --python 3.11`、`
 | `VITE_AI_BASE_URL` | 本地前端默认 `http://localhost:8000`；Compose 默认 `/` 走 Nginx 同源代理，属于构建时配置 |
 
 哈希向量仅用于确定性联调，不具备真实语义理解。远程 embedding 请求携带 `model`、`input`、`dimensions`，供应商需支持指定维度。配置残缺或维度不符会报错，不自动降级；更换模型/地址后只搜索同一提供方数据，需重新上传文档。更换维度需显式迁移并重新嵌入，初始化命令会拒绝修改旧向量列。
+
+### RAG 查询改写与精排
+
+检索链路默认保持升级前的单查询向量＋词法混合检索；设置 `AI_QUERY_REWRITE_ENABLED=true` 后，
+服务会用现有 OpenAI 兼容模型结合最近对话消解指代并生成 2~3 条检索式，分别召回后按 RRF 融合。
+`AI_RERANK_ENABLED=true` 时可选用 HTTP（TEI / SiliconFlow）或本地 ONNX CrossEncoder 对前 20 条候选精排，
+任一步超时、未配置或失败都会静默回退原始 query 与 RRF 顺序，不影响 SSE 事件、确认链路和现有返回结构。
+评测语料、80 条查询和复现命令见 [docs/rag-upgrade.md](../../docs/rag-upgrade.md)。
 
 ### Ollama 本地向量
 
