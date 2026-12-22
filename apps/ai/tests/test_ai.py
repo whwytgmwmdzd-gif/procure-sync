@@ -169,8 +169,8 @@ def test_rag_prompt_numbers_sources_and_keeps_history():
     ]
     result = build_messages(messages, hits)
     assert result[0]["role"] == "system"
-    assert "[1] 来源：01-采购申请与审批.md" in result[0]["content"]
-    assert "[1]" in result[0]["content"]
+    assert "[K1] 来源：01-采购申请与审批.md" in result[0]["content"]
+    assert "[K1]" in result[0]["content"]
     assert [row["role"] for row in result[1:]] == ["user", "assistant", "user"]
 
 
@@ -227,7 +227,7 @@ def test_chat_emits_sources_and_injects_context(monkeypatch):
         # 匿名访问不开放业务工具，请求体直接省略 tools，兼容不接受空数组的网关。
         assert "tools" not in captured["body"]
         assert captured["body"]["messages"][0]["role"] == "system"
-        assert "[1] 来源：01-采购申请与审批.md" in captured["body"]["messages"][0]["content"]
+    assert "[K1] 来源：01-采购申请与审批.md" in captured["body"]["messages"][0]["content"]
 
 
 def test_prisma_schema_parameter_is_removed():

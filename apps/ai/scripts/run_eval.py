@@ -16,6 +16,7 @@ REPO_ROOT = AI_ROOT.parents[1]
 sys.path.insert(0, str(AI_ROOT))
 
 from app.config import Settings  # noqa: E402
+from app.prompts import SYSTEM_PROMPT_SPEC, TOOL_PROMPT_SPEC  # noqa: E402
 from app.schemas.api import ChatMessage  # noqa: E402
 from app.services.agent import stream_agent  # noqa: E402
 from app.services.business_api import BusinessError  # noqa: E402
@@ -261,6 +262,7 @@ def render_report(results: list[dict[str, Any]], success_rate: float) -> str:
             "- 运行模式：未配置 `AI_LLM_API_KEY` 的确定性 mock Agent；"
             "业务数据使用固定夹具，不依赖真实数据库。"
         ),
+        f"- 提示词版本：{SYSTEM_PROMPT_SPEC.label}、{TOOL_PROMPT_SPEC.label}",
         f"- 用例总数：{len(results)}，通过：{sum(1 for item in results if item['passed'])}，"
         f"成功率：{success_rate:.1f}%",
         "",

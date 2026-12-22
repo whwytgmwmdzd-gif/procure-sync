@@ -8,16 +8,25 @@ from pydantic import BaseModel
 
 from app.tools.models import (
     DraftRequest,
+    InventoryMovementQuery,
     InventoryQuery,
+    InvoiceQuery,
+    OrderStatusQuery,
+    PaymentQuery,
     PendingApprovalQuery,
+    QuotationQuery,
     RequestStatusQuery,
     SupplierQuery,
 )
 from app.tools.permissions import (
     APPROVAL_READ,
     INVENTORY_READ,
+    INVOICE_READ,
+    ORDER_READ,
+    PAYMENT_READ,
     PURCHASE_REQUEST_CREATE,
     PURCHASE_REQUEST_READ,
+    QUOTATION_READ,
     SUPPLIER_READ,
 )
 
@@ -40,6 +49,8 @@ class ToolSpec:
     timeout: float = 8.0
     # 前端展示用中文短标签，避免把内部函数名直接暴露给用户。
     display: str = ""
+    # 回执里的数据来源接口，便于回答标注出处、排查数据口径。
+    source_scope: str = ""
 
     def allowed(self, permissions: frozenset[str]) -> bool:
         """权限集合覆盖工具要求时才向模型公开该工具。"""
@@ -83,7 +94,8 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
         ToolSpec(
             name="get_inventory",
             description=(
-                "查询物料当前结存、安全库存以及是否低于安全库存阈值。"
+                "查询物料当前结存、待入库数量、预计结存、安全库存与建议申请量。"
+                "创建补库申请时应优先使用计入待入库后的 suggested_purchase，避免重复采购。"
                 "支持按物料名称或编码模糊匹配；不传物料名称时返回全部物料。"
                 "回答库存问题前必须先调用此工具，不要凭知识库猜测数量。"
             ),
@@ -94,6 +106,7 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             required_permissions=frozenset({INVENTORY_READ}),
             timeout=timeout,
             display="查询库存",
+            source_scope="GET /inventory/summary",
         ),
         ToolSpec(
             name="list_suppliers",
@@ -108,6 +121,7 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             required_permissions=frozenset({SUPPLIER_READ}),
             timeout=timeout,
             display="查询供应商",
+            source_scope="GET /suppliers",
         ),
         ToolSpec(
             name="get_purchase_request_status",
@@ -122,6 +136,87 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             required_permissions=frozenset({PURCHASE_REQUEST_READ}),
             timeout=timeout,
             display="查询申请状态",
+            source_scope="GET /purchase-requests/by-no/{request_no}",
+        ),
+        ToolSpec(
+            name="get_purchase_order_status",
+            description=(
+                "查询采购订单进度，可按订单号、供应商关键字或状态筛选。"
+                "返回单号、状态、供应商、金额与预计到货日期；"
+                "回答『这单到货没』『哪些订单还没入库』时必须先调用此工具。"
+            ),
+            params_model=OrderStatusQuery,
+            handler=handlers["get_purchase_order_status"],
+            read_only=True,
+            confirm_required=False,
+            required_permissions=frozenset({ORDER_READ}),
+            timeout=timeout,
+            display="查询订单",
+            source_scope="GET /orders",
+        ),
+        ToolSpec(
+            name="get_quotation_comparison",
+            description=(
+                "查询供应商报价并比较价格，可按询价单号、报价单号或供应商关键字筛选。"
+                "返回报价金额、状态、有效期、关联订单与当前最低有效报价；"
+                "回答『哪家报价最低』『询价进展』时先调用此工具，不要凭制度猜测价格。"
+            ),
+            params_model=QuotationQuery,
+            handler=handlers["get_quotation_comparison"],
+            read_only=True,
+            confirm_required=False,
+            required_permissions=frozenset({QUOTATION_READ}),
+            timeout=timeout,
+            display="查询报价比价",
+            source_scope="GET /quotations",
+        ),
+        ToolSpec(
+            name="get_invoice_status",
+            description=(
+                "查询采购发票及未付余额，可按发票号、订单号、供应商或状态筛选。"
+                "返回开票金额、税额、已开票状态与剩余未付金额；"
+                "回答『这张发票付了没』『还欠多少』时必须先调用此工具。"
+            ),
+            params_model=InvoiceQuery,
+            handler=handlers["get_invoice_status"],
+            read_only=True,
+            confirm_required=False,
+            required_permissions=frozenset({INVOICE_READ}),
+            timeout=timeout,
+            display="查询发票",
+            source_scope="GET /invoices",
+        ),
+        ToolSpec(
+            name="get_payment_status",
+            description=(
+                "查询付款记录，可按付款号、发票号、订单号、供应商或付款方式筛选。"
+                "返回付款金额、方式、时间及对应发票和订单号；"
+                "回答『付了多少』『付款到哪一步』时必须先调用此工具。"
+            ),
+            params_model=PaymentQuery,
+            handler=handlers["get_payment_status"],
+            read_only=True,
+            confirm_required=False,
+            required_permissions=frozenset({PAYMENT_READ}),
+            timeout=timeout,
+            display="查询付款",
+            source_scope="GET /payments",
+        ),
+        ToolSpec(
+            name="get_inventory_movements",
+            description=(
+                "查询最近库存流水，可按物料名称、编码或流水备注以及 IN/OUT/ADJUST 类型筛选。"
+                "返回出入库数量、关联单号、操作时间与备注；"
+                "回答『最近入库了什么』『为什么库存变了』时先调用此工具。"
+            ),
+            params_model=InventoryMovementQuery,
+            handler=handlers["get_inventory_movements"],
+            read_only=True,
+            confirm_required=False,
+            required_permissions=frozenset({INVENTORY_READ}),
+            timeout=timeout,
+            display="查询库存流水",
+            source_scope="GET /inventory/movements",
         ),
         ToolSpec(
             name="list_pending_approvals",
@@ -136,6 +231,7 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             required_permissions=frozenset({APPROVAL_READ}),
             timeout=timeout,
             display="查询待审批",
+            source_scope="GET /approvals/pending",
         ),
         ToolSpec(
             name="create_purchase_request_draft",
@@ -151,6 +247,7 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             required_permissions=frozenset({PURCHASE_REQUEST_CREATE}),
             timeout=timeout,
             display="生成采购申请草案",
+            source_scope="POST /purchase-requests",
         ),
     ]
     missing = [spec.name for spec in specs if spec.name not in handlers]

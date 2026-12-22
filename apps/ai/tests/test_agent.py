@@ -64,12 +64,17 @@ def make_runtime(business: FakeBusiness, timeout: float = 8.0) -> tuple[ToolRunt
 
 
 def test_tool_schema_is_generated_and_marks_permissions():
-    """五个工具都从 Pydantic 生成 schema，并带只读、确认与权限标记。"""
+    """全部工具都从 Pydantic 生成 schema，并带只读、确认与权限标记。"""
     registry = build_registry(HANDLERS, 8)
     assert set(registry) == {
         "get_inventory",
         "list_suppliers",
         "get_purchase_request_status",
+        "get_purchase_order_status",
+        "get_quotation_comparison",
+        "get_invoice_status",
+        "get_payment_status",
+        "get_inventory_movements",
         "list_pending_approvals",
         "create_purchase_request_draft",
     }
@@ -168,6 +173,25 @@ def test_permission_matrix_is_fail_closed():
     assert APPROVAL_READ not in permissions_for_user({"role": "buyer"})
     assert APPROVAL_READ in permissions_for_user({"role": "approver"})
     assert APPROVAL_READ in permissions_for_user({"role": "admin"})
+
+
+def test_permission_matrix_prefers_session_permissions():
+    """自定义角色按登录会话的真实按钮权限开放工具，而不是固定角色名。"""
+    user = {
+        "role": "custom-buyer",
+        "permissions": [
+            "inventory:view",
+            "purchase-requests:view",
+            "quotations:view",
+            "orders:view",
+        ],
+    }
+    granted = permissions_for_user(user)
+
+    assert APPROVAL_READ not in granted
+    assert "quotation:read" in granted
+    assert "order:read" in granted
+    assert "invoice:read" not in granted
 
 
 def test_runtime_blocks_tool_outside_role_matrix():
@@ -498,13 +522,34 @@ def test_react_loop_stops_at_five_tool_calls():
     calls = {"count": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
-        """模型流每次返回同一个工具调用，业务接口返回空库存。"""
+        """模型流每次返回不同参数的同一工具，业务接口返回空库存。"""
         if request.url.path.endswith("/inventory/summary"):
             return httpx.Response(200, json=inventory)
         calls["count"] += 1
+        # 参数逐次变化，确保命中的是工具次数上限而不是重复调用护栏。
+        chunk = {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_1",
+                                "function": {
+                                    "name": "get_inventory",
+                                    "arguments": json.dumps(
+                                        {"material_name": f"m{calls['count']}"},
+                                        ensure_ascii=False,
+                                    ),
+                                },
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
         body = (
-            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1",'
-            '"function":{"name":"get_inventory","arguments":"{}"}}]}}]}\n\n'
+            f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
             'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n'
             "data: [DONE]\n\n"
         )
@@ -541,3 +586,217 @@ def test_react_loop_stops_at_five_tool_calls():
         if name == "token"
     )
     assert calls["count"] >= 6
+
+
+def test_react_loop_stops_on_duplicate_tool_call():
+    """同一工具同一参数重复出现时立即停止，并把原因写入 done 事件。"""
+    inventory = {"items": []}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """模型流每次返回完全相同的工具调用，用于触发重复调用护栏。"""
+        if request.url.path.endswith("/inventory/summary"):
+            return httpx.Response(200, json=inventory)
+        body = (
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1",'
+            '"function":{"name":"get_inventory","arguments":"{}"}}]}}]}\n\n'
+            'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, text=body)
+
+    async def exercise():
+        """消费事件流，返回工具结果数量与 done 事件。"""
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            settings = Settings(
+                llm_api_key=SecretStr("test-key"),
+                agent_timeout_seconds=10,
+                tool_timeout_seconds=1,
+            )
+            events = []
+            async for item in stream_agent(
+                settings,
+                client,
+                None,  # type: ignore[arg-type]
+                ConfirmationStore(300),
+                [ChatMessage(role="user", content="查库存")],
+                [],
+                "Bearer " + "a" * 64,
+                user={"id": "user-1", "role": "admin"},
+            ):
+                events.append(item)
+            return events
+
+    events = asyncio.run(exercise())
+    # 第一次执行成功后，第二次相同调用被拦截，不会重复触达业务接口。
+    assert sum(1 for name, _ in events if name == "tool_result") == 1
+    done = next(payload for name, payload in events if name == "done")
+    assert done["stop_reason"] == "duplicate_tool_call"
+
+
+def test_order_status_tool_projects_compact_fields():
+    """订单工具只回传进度所需字段，避免整单快照塞满上下文。"""
+    business = FakeBusiness(
+        {
+            "/orders": {
+                "items": [
+                    {
+                        "orderNo": "PO-20261222090000-001",
+                        "status": "received",
+                        "supplier": {"name": "华北机电"},
+                        "totalAmount": "1280.50",
+                        "expectedDate": "2026-12-25T00:00:00.000Z",
+                        "createdAt": "2026-12-20T02:00:00.000Z",
+                    }
+                ],
+                "total": 3,
+            }
+        }
+    )
+    runtime, context = make_runtime(business)
+
+    execution = asyncio.run(
+        runtime.execute(
+            "get_purchase_order_status", {"limit": 5}, context, "trace-order"
+        )
+    )
+
+    assert execution.result["ok"] is True
+    data = execution.result["data"]
+    assert data["count"] == 1
+    assert data["total"] == 3
+    assert data["items"][0]["status_label"] == "已入库"
+    assert data["items"][0]["supplier"] == "华北机电"
+    assert execution.receipt["source_scope"] == "GET /orders"
+
+
+def test_quotation_tool_compares_active_prices():
+    """报价工具按关键字过滤，并从待比价报价中找出最低价。"""
+    business = FakeBusiness(
+        {
+            "/quotations": {
+                "items": [
+                    {
+                        "quotationNo": "QT-001",
+                        "rfq": {"rfqNo": "RFQ-001", "title": "液压油询价"},
+                        "supplier": {"name": "华北机电", "code": "SUP-001"},
+                        "totalAmount": "1200.00",
+                        "status": "submitted",
+                        "validUntil": "2026-12-31T00:00:00.000Z",
+                        "purchaseOrder": None,
+                    },
+                    {
+                        "quotationNo": "QT-002",
+                        "rfq": {"rfqNo": "RFQ-001", "title": "液压油询价"},
+                        "supplier": {"name": "中原物资", "code": "SUP-002"},
+                        "totalAmount": "980.00",
+                        "status": "submitted",
+                        "validUntil": "2026-12-31T00:00:00.000Z",
+                        "purchaseOrder": None,
+                    },
+                ],
+                "total": 2,
+            }
+        }
+    )
+    runtime, context = make_runtime(business)
+
+    execution = asyncio.run(
+        runtime.execute(
+            "get_quotation_comparison",
+            {"keyword": "RFQ-001", "limit": 5},
+            context,
+            "trace-quotation",
+        )
+    )
+
+    data = execution.result["data"]
+    assert data["count"] == 2
+    assert data["lowest"]["quotation_no"] == "QT-002"
+    assert data["lowest"]["total_amount"] == 980.0
+    assert execution.receipt["source_scope"] == "GET /quotations"
+
+
+def test_finance_tools_project_invoice_payment_and_movement_fields():
+    """发票、付款、库存流水工具只返回回答所需字段，并保留来源接口。"""
+    business = FakeBusiness(
+        {
+            "/invoices": {
+                "items": [
+                    {
+                        "invoiceNo": "INV-001",
+                        "order": {
+                            "orderNo": "PO-001",
+                            "supplier": {"name": "华北机电"},
+                        },
+                        "amount": "500.00",
+                        "taxAmount": "65.00",
+                        "remainingAmount": "200.00",
+                        "status": "partially_paid",
+                        "issuedAt": "2026-12-20T02:00:00.000Z",
+                    }
+                ],
+                "total": 1,
+            },
+            "/payments": {
+                "items": [
+                    {
+                        "paymentNo": "PAY-001",
+                        "invoice": {
+                            "invoiceNo": "INV-001",
+                            "order": {
+                                "orderNo": "PO-001",
+                                "supplier": {"name": "华北机电"},
+                            },
+                        },
+                        "amount": "300.00",
+                        "method": "bank",
+                        "status": "paid",
+                        "paidAt": "2026-12-21T02:00:00.000Z",
+                    }
+                ],
+                "total": 1,
+            },
+            "/inventory/movements": {
+                "items": [
+                    {
+                        "id": "movement-1",
+                        "material": {
+                            "name": "抗磨液压油",
+                            "code": "MAT-001",
+                            "unit": "桶",
+                        },
+                        "type": "IN",
+                        "quantity": "12.0000",
+                        "referenceNo": "PO-001",
+                        "remark": "采购入库",
+                        "createdAt": "2026-12-21T03:00:00.000Z",
+                    }
+                ],
+                "total": 1,
+            },
+        }
+    )
+    runtime, context = make_runtime(business)
+
+    invoice = asyncio.run(
+        runtime.execute("get_invoice_status", {"keyword": "PO-001"}, context, "trace-invoice")
+    )
+    payment = asyncio.run(
+        runtime.execute("get_payment_status", {"method": "bank"}, context, "trace-payment")
+    )
+    movement = asyncio.run(
+        runtime.execute(
+            "get_inventory_movements",
+            {"material_name": "液压油", "type": "IN"},
+            context,
+            "trace-movement",
+        )
+    )
+
+    assert invoice.result["data"]["items"][0]["remaining_amount"] == 200.0
+    assert invoice.result["data"]["items"][0]["status_label"] == "部分付款"
+    assert payment.result["data"]["items"][0]["method_label"] == "银行转账"
+    assert payment.result["data"]["items"][0]["order_no"] == "PO-001"
+    assert movement.result["data"]["items"][0]["type_label"] == "入库"
+    assert movement.result["data"]["items"][0]["material_code"] == "MAT-001"
+    assert movement.receipt["source_scope"] == "GET /inventory/movements"

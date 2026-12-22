@@ -1,9 +1,10 @@
 """使用 Pydantic 限制输入规模并公开 OpenAPI 字段说明。"""
 
-from typing import Literal
+from datetime import datetime
+from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ChatMessage(BaseModel):
@@ -28,6 +29,73 @@ class ChatRequest(BaseModel):
     )
 
 
+class ConversationSummary(BaseModel):
+    """会话列表项只包含恢复列表所需的信息。"""
+
+    id: UUID = Field(description="当前登录账号拥有的会话 UUID")
+    title: str = Field(description="由首条用户问题生成的会话标题")
+    created_at: datetime = Field(description="会话创建时间")
+    updated_at: datetime = Field(description="最近一条消息写入时间")
+    message_count: int = Field(description="会话中的消息数量")
+
+
+class ConversationListResponse(BaseModel):
+    """历史会话列表按最近更新时间倒序返回。"""
+
+    items: list[ConversationSummary] = Field(description="当前用户可见的会话列表")
+
+
+class StoredConversationMessage(BaseModel):
+    """持久化消息保留角色、正文和引用等展示元数据。"""
+
+    id: UUID = Field(description="消息 UUID")
+    role: Literal["system", "user", "assistant", "tool"] = Field(description="消息角色")
+    content: str = Field(description="消息正文")
+    meta: dict[str, Any] = Field(description="来源、告警和业务展示元数据")
+    created_at: datetime = Field(description="消息写入时间")
+
+
+class ConversationDetail(BaseModel):
+    """会话详情最多返回最近 100 条消息，供前端恢复完整对话视图。"""
+
+    id: UUID = Field(description="当前登录账号拥有的会话 UUID")
+    title: str = Field(description="会话标题")
+    created_at: datetime = Field(description="会话创建时间")
+    updated_at: datetime = Field(description="会话最近更新时间")
+    messages: list[StoredConversationMessage] = Field(description="按时间正序排列的消息")
+
+
+class PreferenceUpdate(BaseModel):
+    """用户显式设置的回答偏好；只接受白名单字段，不保存业务事实。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    response_style: Literal["concise", "detailed", ""] | None = Field(
+        default=None,
+        description="回答风格；concise 简洁，detailed 详细，传空字符串可清除",
+    )
+    use_markdown: bool | None = Field(
+        default=None,
+        description="是否优先使用 Markdown 表格和列表；null 表示不修改",
+    )
+
+
+class ApprovalNotificationRequest(BaseModel):
+    """n8n 通知工作流提交的待审批单号集合，供 AI 服务做持久化去重。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[str] = Field(
+        default_factory=list,
+        max_length=200,
+        description="待审批申请 UUID 列表，单次最多 200 条",
+    )
+    request_nos: dict[str, str] = Field(
+        default_factory=dict,
+        description="申请 UUID 到业务单号的映射，仅用于排查通知来源",
+    )
+
+
 class ConfirmRequest(BaseModel):
     """写入类工具的一次性确认参数。"""
 
@@ -49,6 +117,131 @@ class CancelRequest(BaseModel):
         min_length=1,
         max_length=200,
         description="create_purchase_request_draft 返回的待确认 token",
+    )
+
+
+class SupplierDraftItem(BaseModel):
+    """多轮供应商收集中的一家供应商；只提交本轮新增或修改的字段。"""
+
+    index: int = Field(
+        ge=1,
+        le=20,
+        description="供应商在本次批量创建中的序号，从 1 开始",
+    )
+    code: str | None = Field(default=None, max_length=64, description="供应商编码")
+    name: str | None = Field(default=None, max_length=200, description="供应商名称")
+    contact_name: str | None = Field(default=None, max_length=100, description="联系人")
+    contact_phone: str | None = Field(default=None, max_length=50, description="联系电话")
+    email: str | None = Field(default=None, max_length=200, description="邮箱")
+    address: str | None = Field(default=None, max_length=500, description="地址")
+    status: Literal["enabled", "disabled"] | None = Field(
+        default=None,
+        description="启用状态；未填写时写入 enabled",
+    )
+
+
+class SupplierDraftUpsertRequest(BaseModel):
+    """n8n 每轮提交供应商字段补全结果，服务端负责合并和计算缺失项。"""
+
+    session_id: str = Field(
+        min_length=1,
+        max_length=160,
+        description="按用户隔离的 n8n 会话键",
+    )
+    requested_count: int = Field(
+        ge=1,
+        le=20,
+        description="用户希望创建的供应商总数",
+    )
+    suppliers: list[SupplierDraftItem] = Field(
+        default_factory=list,
+        max_length=20,
+        description="本轮新增或修改的供应商字段，不需要重复提交已经完整的供应商",
+    )
+
+
+class SupplierDraftConfirmRequest(BaseModel):
+    """用户在聊天中明确确认后，由 n8n 工具提交当前轮原始消息。"""
+
+    session_id: str = Field(
+        min_length=1,
+        max_length=160,
+        description="按用户隔离的 n8n 会话键",
+    )
+    confirmation_text: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="用户当前轮原始消息，服务端据此校验是否明确确认创建",
+    )
+
+
+class SupplierDraftCancelRequest(BaseModel):
+    """用户放弃当前供应商批量创建时，结束对应会话的活动草稿。"""
+
+    session_id: str = Field(
+        min_length=1,
+        max_length=160,
+        description="按用户隔离的 n8n 会话键",
+    )
+
+
+class WriteDraftUpsertRequest(BaseModel):
+    """n8n 通用写草稿工具提交的本轮字段增量和操作类型。"""
+
+    operation: str = Field(
+        min_length=1,
+        max_length=64,
+        description="注册表中的写操作标识，例如 material_batch_create",
+    )
+    session_id: str = Field(
+        min_length=1,
+        max_length=160,
+        description="按用户隔离的 n8n 会话键",
+    )
+    requested_count: int = Field(
+        ge=1,
+        le=20,
+        description="用户希望创建的条目总数",
+    )
+    items: list[dict[str, Any]] = Field(
+        default_factory=list,
+        max_length=20,
+        description="本轮项目字段，项目必须带 index；字段由 operation 规范校验",
+    )
+
+
+class WriteDraftActionRequest(BaseModel):
+    """通用写操作的确认或取消请求。"""
+
+    operation: str = Field(
+        min_length=1,
+        max_length=64,
+        description="注册表中的写操作标识",
+    )
+    session_id: str = Field(
+        min_length=1,
+        max_length=160,
+        description="按用户隔离的 n8n 会话键",
+    )
+    confirmation_text: str | None = Field(
+        default=None,
+        max_length=2000,
+        description="确认时为用户当前轮原始消息；取消时可以留空",
+    )
+
+
+class WriteDraftActiveActionRequest(BaseModel):
+    """按当前活动草稿执行的确认或取消请求，操作类型由服务端解析。"""
+
+    session_id: str = Field(
+        min_length=1,
+        max_length=160,
+        description="按用户隔离的 n8n 会话键",
+    )
+    confirmation_text: str | None = Field(
+        default=None,
+        max_length=2000,
+        description="确认时为用户当前轮原始消息；取消时可以留空",
     )
 
 
@@ -79,7 +272,7 @@ class SearchRequest(BaseModel):
 
 
 class SearchHit(BaseModel):
-    """分值为余弦相似度，哈希模式仅用于联调。"""
+    """分值为命中相似度，词法命中为 trigram 分值；score 为融合排名分。"""
 
     document_id: UUID = Field(description="所属文档")
     filename: str = Field(description="来源文件名")
@@ -87,6 +280,8 @@ class SearchHit(BaseModel):
     content: str = Field(description="片段原文")
     similarity: float = Field(description="余弦相似度")
     meta: dict = Field(description="切片元数据")
+    match: str = Field(default="vector", description="检索通道：vector/lexical/hybrid")
+    score: float = Field(default=0.0, description="倒数排名融合分值")
 
 
 class SearchResponse(BaseModel):

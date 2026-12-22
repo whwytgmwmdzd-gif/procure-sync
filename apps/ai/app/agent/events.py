@@ -7,9 +7,9 @@ from typing import Any
 AgentEvent = tuple[str, dict[str, Any]]
 
 
-def event(name: str, **payload: Any) -> AgentEvent:
+def event(event_name: str, **payload: Any) -> AgentEvent:
     """构造一个具名 SSE 事件。"""
-    return name, payload
+    return event_name, payload
 
 
 def emit(writer: Callable[[dict[str, Any]], None], name: str, payload: dict[str, Any]) -> None:

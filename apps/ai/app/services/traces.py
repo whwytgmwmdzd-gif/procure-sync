@@ -2,6 +2,7 @@
 
 import json
 import logging
+from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
@@ -29,18 +30,27 @@ async def record_trace(
     duration_ms: int,
     token_usage: int | None = None,
     error: dict[str, Any] | None = None,
+    receipt: dict[str, Any] | None = None,
 ) -> None:
     """写入一条工具调用记录；数据库异常只记服务日志，不打断对话。"""
     if pool is None:
         # 评估与单元测试可以不依赖数据库，调用日志直接跳过。
         return
+    # 回执字段缺省为空串，旧调用方不传时不会破坏表结构。
+    receipt = receipt or {}
+    observed_at = receipt.get("observed_at")
+    try:
+        observed_value = datetime.fromisoformat(observed_at) if observed_at else None
+    except (TypeError, ValueError):
+        observed_value = None
     try:
         async with pool.connection() as connection:
             await connection.execute(
                 """
                 INSERT INTO ai.tool_traces
-                    (id, trace_id, tool_name, arguments, status, duration_ms, token_usage, error)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    (id, trace_id, tool_name, arguments, status, duration_ms,
+                     token_usage, error, result_ref, source_scope, observed_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     uuid4(),
@@ -51,6 +61,9 @@ async def record_trace(
                     duration_ms,
                     token_usage,
                     Jsonb(error) if error else None,
+                    str(receipt.get("result_ref") or ""),
+                    str(receipt.get("source_scope") or ""),
+                    observed_value,
                 ),
             )
     except Exception:
@@ -65,7 +78,7 @@ async def recent_traces(pool: AsyncConnectionPool, limit: int = 20) -> list[dict
         cursor = await connection.execute(
             """
             SELECT id, trace_id, tool_name, arguments, status, duration_ms,
-                   token_usage, error, created_at
+                   token_usage, error, result_ref, source_scope, observed_at, created_at
             FROM ai.tool_traces
             ORDER BY created_at DESC
             LIMIT %s
@@ -83,6 +96,9 @@ async def recent_traces(pool: AsyncConnectionPool, limit: int = 20) -> list[dict
             "duration_ms": row["duration_ms"],
             "token_usage": row["token_usage"],
             "error": row["error"],
+            "result_ref": row["result_ref"],
+            "source_scope": row["source_scope"],
+            "observed_at": row["observed_at"].isoformat() if row["observed_at"] else "",
             "created_at": row["created_at"].isoformat(),
         }
         for row in rows

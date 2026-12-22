@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
@@ -18,6 +19,8 @@ class PendingWrite:
 
     tool_name: str
     trace_id: str
+    # 幂等键代表一次建单意图；重放同一意图时业务侧据此返回原单据。
+    idempotency_key: str
     # 只保存登录凭据摘要，确认时重新计算并比对，避免明文令牌落库。
     authorization_hash: str
     payload: dict[str, Any]
@@ -37,6 +40,7 @@ def _pending_from_row(row: dict[str, Any]) -> PendingWrite:
     return PendingWrite(
         tool_name=row["tool_name"],
         trace_id=str(row["trace_id"]),
+        idempotency_key=row.get("idempotency_key") or "",
         authorization_hash=row["authorization_hash"],
         payload=row["payload"],
         preview=row["preview"],
@@ -71,6 +75,8 @@ class ConfirmationStore:
         if not authorization:
             raise ValueError("写入操作缺少登录凭据，无法签发确认凭证")
         token = secrets.token_urlsafe(32)
+        # 幂等键在签发时就固定，确认重试沿用同一个键，业务侧据此去重。
+        idempotency_key = uuid4().hex
         expires_at = time.time() + self.ttl_seconds
         if self.pool is not None:
             async with self.pool.connection() as connection:
@@ -82,8 +88,8 @@ class ConfirmationStore:
                     """
                     INSERT INTO ai.confirmations
                         (token_hash, tool_name, trace_id, authorization_hash,
-                         payload, preview, expires_at, thread_id)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                         payload, preview, expires_at, thread_id, idempotency_key)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         _digest(token),
@@ -94,6 +100,7 @@ class ConfirmationStore:
                         Jsonb(preview),
                         datetime.fromtimestamp(expires_at, UTC),
                         thread_id,
+                        idempotency_key,
                     ),
                 )
             return token, expires_at
@@ -102,6 +109,7 @@ class ConfirmationStore:
             self._items[token] = PendingWrite(
                 tool_name=tool_name,
                 trace_id=trace_id,
+                idempotency_key=idempotency_key,
                 authorization_hash=_digest(authorization),
                 payload=payload,
                 preview=preview,
@@ -118,7 +126,7 @@ class ConfirmationStore:
                     """
                     DELETE FROM ai.confirmations WHERE token_hash = %s
                     RETURNING tool_name, trace_id, authorization_hash,
-                              payload, preview, expires_at, thread_id
+                              payload, preview, expires_at, thread_id, idempotency_key
                     """,
                     (_digest(token),),
                 )
@@ -158,7 +166,7 @@ class ConfirmationStore:
                     """
                     DELETE FROM ai.confirmations WHERE token_hash = %s
                     RETURNING tool_name, trace_id, authorization_hash,
-                              payload, preview, expires_at, thread_id
+                              payload, preview, expires_at, thread_id, idempotency_key
                     """,
                     (token_hash,),
                 )

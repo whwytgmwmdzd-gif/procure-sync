@@ -44,6 +44,111 @@ class PendingApprovalQuery(BaseModel):
     )
 
 
+class OrderStatusQuery(BaseModel):
+    """查询采购订单时可按下单状态或单号/供应商关键字缩小范围。"""
+
+    keyword: str | None = Field(
+        default=None,
+        max_length=100,
+        description="采购订单号或供应商名称关键字；不传则返回最近的订单",
+    )
+    status: str | None = Field(
+        default=None,
+        max_length=32,
+        description="订单状态：draft/ordered/confirmed/received；不传则返回全部状态",
+    )
+    limit: int = Field(
+        default=10,
+        ge=1,
+        le=20,
+        description="最多返回的订单数量",
+    )
+
+
+class QuotationQuery(BaseModel):
+    """查询供应商报价时可按询价单、报价单或供应商关键字缩小范围。"""
+
+    keyword: str | None = Field(
+        default=None,
+        max_length=100,
+        description="询价单号、报价单号或供应商名称关键字；不传则返回最近的报价",
+    )
+    status: str | None = Field(
+        default=None,
+        max_length=32,
+        description="报价状态：submitted/selected/rejected；不传则返回全部状态",
+    )
+    limit: int = Field(
+        default=15,
+        ge=1,
+        le=30,
+        description="最多返回的报价数量",
+    )
+
+
+class InvoiceQuery(BaseModel):
+    """查询采购发票时可按发票号、订单号或供应商关键字缩小范围。"""
+
+    keyword: str | None = Field(
+        default=None,
+        max_length=100,
+        description="发票号、采购订单号或供应商名称关键字；不传则返回最近的发票",
+    )
+    status: str | None = Field(
+        default=None,
+        max_length=32,
+        description="发票状态：issued/partially_paid/paid；不传则返回全部状态",
+    )
+    limit: int = Field(
+        default=15,
+        ge=1,
+        le=30,
+        description="最多返回的发票数量",
+    )
+
+
+class PaymentQuery(BaseModel):
+    """查询付款记录时可按付款号、发票号、订单号或供应商关键字缩小范围。"""
+
+    keyword: str | None = Field(
+        default=None,
+        max_length=100,
+        description="付款号、发票号、采购订单号或供应商名称关键字；不传则返回最近的付款",
+    )
+    method: str | None = Field(
+        default=None,
+        max_length=16,
+        description="付款方式：bank/cash/other；不传则返回全部方式",
+    )
+    limit: int = Field(
+        default=15,
+        ge=1,
+        le=30,
+        description="最多返回的付款记录数量",
+    )
+
+
+class InventoryMovementQuery(BaseModel):
+    """查询库存流水时可按物料和出入库类型缩小范围。"""
+
+    material_name: str | None = Field(
+        default=None,
+        max_length=100,
+        description="物料名称、编码或流水备注关键字；不传则返回最近的库存流水",
+    )
+    type: str | None = Field(
+        default=None,
+        max_length=16,
+        description="流水类型：IN/OUT/ADJUST；不传则返回全部类型",
+    )
+    limit: int = Field(
+        default=15,
+        ge=1,
+        le=30,
+        description="最多返回的库存流水数量",
+    )
+
+
 class DraftItem(BaseModel):
     """采购申请草稿中的一条物料明细。"""
 

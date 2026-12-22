@@ -39,11 +39,15 @@ async def stream_agent(
     user: dict[str, Any] | None = None,
     thread_id: str | None = None,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
+    run_id: str | None = None,
+    preferences: dict[str, Any] | None = None,
+    history_summary: str = "",
 ) -> AsyncIterator[AgentEvent]:
     """按配置运行图；未传检查点时使用进程内 MemorySaver 供测试与评估。"""
     deadline = deadline or time.monotonic() + settings.agent_timeout_seconds
-    run_id = str(uuid4())
-    resolved_thread = thread_id or f"run:{run_id}"
+    # 任务号由路由层生成，便于对话结束后把结果回写到同一条任务记录。
+    resolved_run_id = run_id or str(uuid4())
+    resolved_thread = thread_id or f"run:{resolved_run_id}"
     runtime = build_graph_runtime(
         settings,
         http,
@@ -55,10 +59,14 @@ async def stream_agent(
         deadline=deadline,
         thread_id=resolved_thread,
     )
+    # 偏好属于本次请求的运行时附加信息，不写入检查点，也不进入工具权限判断。
+    runtime.extras["preferences"] = preferences or {}
+    # 较早轮次摘要由路由层压缩，只注入本轮提示词，不进入检查点。
+    runtime.extras["history_summary"] = history_summary
     graph = build_agent_graph(checkpointer or MemorySaver(), settings)
     config = graph_config(resolved_thread, runtime)
     initial: dict[str, Any] = {
-        "run_id": run_id,
+        "run_id": resolved_run_id,
         "input_messages": [message.model_dump() for message in messages],
         "hits": hits,
     }

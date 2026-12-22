@@ -1,5 +1,6 @@
 """文档解析与事务持久化，不触及 public 采购业务表。"""
 
+import logging
 from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
@@ -9,6 +10,11 @@ from psycopg_pool import AsyncConnectionPool
 from pypdf import PdfReader
 
 from app.services.embedding import EmbeddingProvider
+
+logger = logging.getLogger(__name__)
+
+# 词法召回的最低相似度，避免只靠一两个相同字符的片段进入提示词。
+LEXICAL_MIN_SIMILARITY = 0.15
 
 
 def extract_text(filename: str, data: bytes) -> str:
@@ -65,12 +71,15 @@ async def save_document(
     chunks: list[str],
     chunk_size: int,
     overlap: int,
+    meta: dict | None = None,
 ) -> dict:
     """先批量生成向量，再单事务写入，失败时不遗留半份文档。"""
     vectors = []
     for start in range(0, len(chunks), 32):
         vectors.extend(await provider.embed(chunks[start : start + 32]))
     document_id = uuid4()
+    # 调用方可补充版本、生效日期与文件摘要，用于检索时过滤与审计。
+    document_meta = {"chunk_size": chunk_size, "overlap": overlap, **(meta or {})}
     async with pool.connection() as connection:
         await connection.execute(
             """INSERT INTO ai.documents (id, filename, content_type, embedding_provider, meta)
@@ -80,7 +89,7 @@ async def save_document(
                 filename,
                 content_type,
                 provider.identity,
-                Jsonb({"chunk_size": chunk_size, "overlap": overlap}),
+                Jsonb(document_meta),
             ),
         )
         async with connection.cursor() as cursor:
@@ -111,16 +120,79 @@ async def save_document(
 async def search_documents(
     pool: AsyncConnectionPool, provider: EmbeddingProvider, query: str, top_k: int
 ) -> dict:
-    """只检索同一向量空间，分值为 1 减余弦距离。"""
+    """在同一向量空间内做向量＋词法混合检索，按 RRF 合并后取前 top_k。"""
     vector = vector_literal((await provider.embed([query]))[0])
+    limit = max(top_k * 3, 6)
     async with pool.connection() as connection:
         cursor = await connection.execute(
             """SELECT c.document_id, d.filename, c.chunk_index, c.content, c.meta,
-                1 - (c.embedding <=> %s::public.vector) AS similarity
+                1 - (c.embedding <=> %s::public.vector) AS similarity,
+                c.id AS chunk_id, 'vector' AS match
             FROM ai.chunks c JOIN ai.documents d ON d.id = c.document_id
             WHERE d.embedding_provider = %s
+              AND (
+                NULLIF(d.meta->>'effective_from', '') IS NULL
+                OR (d.meta->>'effective_from')::date <= now()
+              )
             ORDER BY c.embedding <=> %s::public.vector LIMIT %s""",
-            (vector, provider.identity, vector, top_k),
+            (vector, provider.identity, vector, limit),
         )
-        hits = await cursor.fetchall()
-    return {"embedding_provider": provider.identity, "hits": hits}
+        vector_hits = await cursor.fetchall()
+        lexical_hits = await _lexical_hits(connection, provider.identity, query, limit)
+    return {
+        "embedding_provider": provider.identity,
+        "hits": _merge_hits(vector_hits, lexical_hits, top_k),
+    }
+
+
+async def _lexical_hits(connection, identity: str, query: str, limit: int) -> list[dict]:
+    """用 pg_trgm 做中文友好的词法召回；扩展不可用时静默回退向量检索。"""
+    try:
+        cursor = await connection.execute(
+            """SELECT c.document_id, d.filename, c.chunk_index, c.content, c.meta,
+                similarity(c.content, %s) AS similarity,
+                c.id AS chunk_id, 'lexical' AS match
+            FROM ai.chunks c JOIN ai.documents d ON d.id = c.document_id
+            WHERE d.embedding_provider = %s
+              AND (
+                NULLIF(d.meta->>'effective_from', '') IS NULL
+                OR (d.meta->>'effective_from')::date <= now()
+              )
+              AND c.content %% %s
+            ORDER BY similarity DESC LIMIT %s""",
+            (query, identity, query, limit),
+        )
+        return list(await cursor.fetchall())
+    except Exception:
+        # 扩展缺失或权限不足时只影响召回率，不应让整轮问答失败。
+        logger.warning("词法检索不可用，回退纯向量检索", exc_info=True)
+        return []
+
+
+def _merge_hits(
+    vector_hits: list[dict], lexical_hits: list[dict], top_k: int
+) -> list[dict]:
+    """用倒数排名融合两路候选，同一片段只保留一条并标记 hybrid。"""
+    merged: dict[str, dict] = {}
+    for rank, row in enumerate(vector_hits):
+        item = dict(row)
+        item["score"] = 1.0 / (60 + rank + 1)
+        merged[str(item["chunk_id"])] = item
+    for rank, row in enumerate(lexical_hits):
+        item = dict(row)
+        rrf = 1.0 / (60 + rank + 1)
+        existing = merged.get(str(item["chunk_id"]))
+        if existing is None:
+            item["score"] = rrf
+            merged[str(item["chunk_id"])] = item
+            continue
+        existing["score"] += rrf
+        existing["match"] = "hybrid"
+        existing["similarity"] = max(
+            float(existing["similarity"]), float(item["similarity"])
+        )
+    hits = sorted(merged.values(), key=lambda item: item["score"], reverse=True)[:top_k]
+    for hit in hits:
+        hit["score"] = round(float(hit["score"]), 6)
+        hit.pop("chunk_id", None)
+    return hits

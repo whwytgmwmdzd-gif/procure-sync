@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     llm_api_key: SecretStr = SecretStr("")
     # 默认模型名仅在填写密钥后参与调用。
     llm_model: str = "gpt-4o-mini"
+    # 模型适配器类型；当前实现 OpenAI 兼容协议，为本地模型预留扩展点。
+    llm_provider: Literal["openai_compat"] = "openai_compat"
     # 对话编排后端；默认保留现有 LangGraph，切换 n8n 时显式配置。
     agent_backend: Literal["python", "n8n"] = "python"
     # n8n Webhook 仅供 FastAPI 内部调用，不直接暴露给浏览器。
@@ -69,12 +71,26 @@ class Settings(BaseSettings):
     api_base_url: str = "http://localhost:3000/api"
     # 单轮对话最多允许的模型工具调用次数，防止循环失控。
     agent_max_tool_calls: int = Field(default=5, ge=1, le=5)
+    # 单轮对话最多允许的模型调用次数，防止反复重试同一问题。
+    agent_max_model_calls: int = Field(default=8, ge=1, le=12)
+    # 单轮对话最多允许的图节点步数（模型轮次＋工具轮次），兜住来回空转。
+    agent_max_steps: int = Field(default=12, ge=2, le=24)
     # 整轮对话的墙钟上限，包含模型与工具耗时。
     agent_timeout_seconds: float = Field(default=30, gt=0, le=30)
     # 单个工具默认超时，业务接口慢时尽快把结构化错误交还模型。
     tool_timeout_seconds: float = Field(default=8, gt=0, le=120)
     # 写入类工具确认 token 的有效期，过期后需要重新生成草案。
     confirm_ttl_seconds: int = Field(default=300, ge=30, le=3600)
+    # 达到该金额的采购申请建议转人工复核；0 表示关闭该提示。
+    handoff_amount_threshold: float = Field(default=50000, ge=0)
+    # 多轮收集写操作字段的会话有效期，允许用户分多轮补充供应商信息。
+    write_draft_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
+    # 每轮送入模型的历史窗口：消息条数与正文字符双上限，避免长对话撑爆上下文。
+    chat_max_messages: int = Field(default=16, ge=2, le=100)
+    chat_max_chars: int = Field(default=12000, ge=1000, le=60000)
+    # 移出窗口的较早轮次压缩成摘要；长度与超时都必须有界，摘要失败不阻塞问答。
+    chat_summary_max_chars: int = Field(default=600, ge=100, le=2000)
+    chat_summary_timeout_seconds: float = Field(default=6, gt=0, le=15)
     # 服务版本与发布包版本对应。
     version: str = "0.1.0"
 

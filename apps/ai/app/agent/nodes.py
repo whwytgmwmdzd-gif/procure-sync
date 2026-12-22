@@ -5,7 +5,6 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator
 from typing import Any
 from uuid import uuid4
 
@@ -15,8 +14,9 @@ from langgraph.config import get_stream_writer
 from langgraph.types import interrupt
 
 from app.agent.errors import AgentUpstreamError
-from app.agent.events import AgentEvent, emit, node_event
+from app.agent.events import emit, node_event
 from app.agent.state import AgentState, GraphRuntime
+from app.llm import get_adapter
 from app.schemas.api import ChatMessage
 from app.services.business_api import BusinessError
 from app.services.confirmations import PendingWrite
@@ -60,6 +60,15 @@ MATERIAL_STOPWORDS = {
     "安全线",
     "安全库存",
     "怎么样",
+}
+
+# 转人工原因的中文说明，前端和 warning 使用同一套文案。
+HANDOFF_REASON_LABELS = {
+    "amount_threshold": "金额达到复核阈值",
+    "price_missing": "明细缺少预计单价",
+    "duplicate_material": "存在重复物料",
+    "many_items": "明细项目较多",
+    "large_quantity": "单条数量异常偏大",
 }
 
 
@@ -109,6 +118,56 @@ def _parse_arguments(raw_arguments: Any) -> Any:
         return raw_arguments
 
 
+def _tool_fingerprint(name: str, arguments: Any) -> str:
+    """生成工具调用的稳定指纹，用于识别模型重复请求同一工具同一参数。"""
+    try:
+        # 参数顺序不同不代表语义不同，统一按 key 排序后再序列化。
+        canonical = json.dumps(arguments, ensure_ascii=False, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        canonical = repr(arguments)
+    return f"{name}:{canonical}"
+
+
+def handoff_reasons(preview: dict[str, Any], threshold: float) -> list[str]:
+    """返回需要人工复核的结构化原因，避免只看金额漏掉缺价或异常大单。"""
+    reasons: list[str] = []
+    try:
+        amount = float(preview.get("total_amount") or 0)
+    except (TypeError, ValueError):
+        amount = 0
+    if threshold > 0 and amount >= threshold:
+        reasons.append("amount_threshold")
+    items = preview.get("items") if isinstance(preview.get("items"), list) else []
+    # 没有单价时总额会按 0 计算，不能因为低于金额阈值就直接放行。
+    if items and amount <= 0:
+        reasons.append("price_missing")
+    material_ids = [
+        str(item.get("material_id"))
+        for item in items
+        if isinstance(item, dict) and item.get("material_id")
+    ]
+    if len(material_ids) != len(set(material_ids)):
+        reasons.append("duplicate_material")
+    if len(items) > 5:
+        reasons.append("many_items")
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            quantity = float(item.get("quantity") or 0)
+        except (TypeError, ValueError):
+            quantity = 0
+        if quantity > 1000:
+            reasons.append("large_quantity")
+            break
+    return reasons
+
+
+def needs_handoff(preview: dict[str, Any], threshold: float) -> bool:
+    """兼容原有布尔判断；具体原因由 handoff_reasons 提供。"""
+    return bool(handoff_reasons(preview, threshold))
+
+
 def _collect_tool_calls(raw_calls: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
     """补齐缺失的调用 ID 并过滤空调用，保证回填结构合法。"""
     calls = []
@@ -141,8 +200,17 @@ def _inventory_summary(items: list[dict[str, Any]]) -> str:
         safety_text = f"{safety:g}{item.get('unit') or ''}" if safety is not None else "未设置"
         balance = float(item.get("balance") or 0)
         unit = item.get("unit") or ""
+        pending_inbound = float(item.get("pending_inbound") or 0)
         line = f"{item.get('name')}：结存 {balance:g}{unit}，安全库存 {safety_text}"
-        if item.get("below_safety"):
+        if pending_inbound:
+            line += f"，待入库 {pending_inbound:g}{unit}"
+        suggested_purchase = item.get("suggested_purchase")
+        if suggested_purchase is not None:
+            if float(suggested_purchase) > 0:
+                line += f"，建议申请 {float(suggested_purchase):g}{unit}"
+            elif item.get("below_safety"):
+                line += "，计入待入库后已覆盖安全线"
+        elif item.get("below_safety"):
             line += f"，低于安全线，缺 {float(item.get('shortage') or 0):g}"
         lines.append(line)
     return "库存情况：\n" + "\n".join(lines)
@@ -332,11 +400,17 @@ def _mock_decide(
         items = data.get("items", [])
         if not intent["create_intent"]:
             summary = _inventory_summary(items)
-            if intent["ask_only"] and items and not any(item.get("below_safety") for item in items):
+            if intent["ask_only"] and items and not any(
+                item.get("projected_below_safety", item.get("below_safety")) for item in items
+            ):
                 summary += "\n库存充足，不需要创建采购申请。"
             emit(writer, "token", {"content": summary})
             return {"final_text": summary, "answer_streamed": True, "mock_stage": stage + 1}
-        below = [item for item in items if item.get("below_safety")]
+        below = [
+            item
+            for item in items
+            if item.get("projected_below_safety", item.get("below_safety"))
+        ]
         if not below:
             content = "当前库存充足，不需要创建采购申请。"
             emit(writer, "token", {"content": content})
@@ -344,9 +418,16 @@ def _mock_decide(
         draft_items = [
             {
                 "material_id": item["material_id"],
-                "quantity": max(1.0, float(item.get("shortage") or 0)),
+                "quantity": max(
+                    1.0,
+                    float(
+                        item.get("suggested_purchase")
+                        if item.get("suggested_purchase") is not None
+                        else item.get("shortage") or 0
+                    ),
+                ),
                 "unit_price": 0,
-                "remark": "AI 助手按安全库存缺口生成",
+                "remark": "AI 助手按库存与待入库后的缺口生成",
             }
             for item in below[:3]
         ]
@@ -391,6 +472,8 @@ async def prepare(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         input_messages,
         state.get("hits") or [],
         tool_enabled=True,
+        preferences=runtime.extras.get("preferences") or {},
+        history_summary=str(runtime.extras.get("history_summary") or ""),
     )
     update: AgentState = {
         "run_id": state.get("run_id") or str(uuid4()),
@@ -398,6 +481,8 @@ async def prepare(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         "query": query,
         "chat_messages": chat_messages,
         "tool_calls_used": 0,
+        "step_count": 0,
+        "tool_calls_seen": [],
         "model_calls": 0,
         "mock_stage": 0,
         "pending_usage": None,
@@ -412,6 +497,7 @@ async def prepare(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         "limit_reached": False,
         "fatal_error": False,
         "last_tool": None,
+        "stop_reason": "",
     }
     node_event(writer, "prepare", "end")
     return update
@@ -422,10 +508,27 @@ async def decide(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
     writer = get_stream_writer()
     node_event(writer, "decide", "start")
     runtime = _runtime(config)
+    steps = int(state.get("step_count") or 0)
+    if steps >= runtime.settings.agent_max_steps:
+        # 到达步数上限直接收尾，避免模型与工具互相来回空转。
+        notice = (
+            f"本轮处理已达到 {runtime.settings.agent_max_steps} 步上限，"
+            "请缩小问题范围后重试。"
+        )
+        emit(writer, "token", {"content": notice})
+        node_event(writer, "decide", "end")
+        return {
+            "final_text": notice,
+            "answer_streamed": True,
+            "limit_reached": True,
+            "stop_reason": "step_limit",
+        }
     if not runtime.settings.llm_configured:
         update = _mock_decide(state, runtime, writer)
     else:
         update = await _model_decide(state, runtime, writer)
+    # 每次模型决策计一步，跨检查点累计。
+    update["step_count"] = steps + 1
     node_event(writer, "decide", "end")
     return update
 
@@ -440,6 +543,18 @@ async def _model_decide(
         f"本轮处理已达到 {runtime.settings.agent_timeout_seconds:.0f} 秒上限，"
         "请缩小问题范围后重试。"
     )
+    if int(state.get("model_calls") or 0) >= runtime.settings.agent_max_model_calls:
+        notice = (
+            f"本轮处理已达到 {runtime.settings.agent_max_model_calls} 次模型调用上限，"
+            "请缩小问题范围后重试。"
+        )
+        emit(writer, "token", {"content": notice})
+        return {
+            "final_text": notice,
+            "answer_streamed": True,
+            "limit_reached": True,
+            "stop_reason": "model_limit",
+        }
     if time.monotonic() >= runtime.deadline:
         emit(writer, "token", {"content": timeout_notice})
         return {"final_text": timeout_notice, "answer_streamed": True}
@@ -447,7 +562,11 @@ async def _model_decide(
         emit(
             writer,
             "error",
-            {"code": "llm_unavailable", "message": "模型客户端未初始化，请稍后重试。"},
+            {
+                "code": "llm_unavailable",
+                "message": "模型客户端未初始化，请稍后重试。",
+                "owner": "upstream",
+            },
         )
         return {"fatal_error": True, "answer_streamed": True}
 
@@ -462,7 +581,8 @@ async def _model_decide(
     try:
         remaining = max(runtime.deadline - time.monotonic(), 0.1)
         async with asyncio.timeout(remaining):
-            async for name, payload in _stream_completion(
+            adapter = get_adapter(runtime.settings.llm_provider)
+            async for name, payload in adapter.stream_chat(
                 runtime.settings,
                 runtime.http,
                 chat_messages,
@@ -475,7 +595,11 @@ async def _model_decide(
         emit(writer, "token", {"content": timeout_notice})
         return {"final_text": timeout_notice, "answer_streamed": True}
     except AgentUpstreamError as error:
-        emit(writer, "error", {"code": error.code, "message": error.message})
+        emit(
+            writer,
+            "error",
+            {"code": error.code, "message": error.message, "owner": "upstream"},
+        )
         return {"fatal_error": True, "answer_streamed": True}
 
     calls = _collect_tool_calls(collected["tool_calls"])
@@ -522,21 +646,48 @@ async def execute_tools(state: AgentState, config: RunnableConfig) -> dict[str, 
     last_tool: dict[str, Any] | None = state.get("last_tool")
     pending_confirmation: dict[str, Any] | None = None
     limit_reached = False
+    stop_reason = str(state.get("stop_reason") or "")
+    limit_text = ""
     limit_notice = (
         f"已达到本轮工具调用上限（{runtime.settings.agent_max_tool_calls} 次），"
         "请补充信息后重试。"
     )
+    duplicate_notice = "检测到重复调用同一工具、同一参数，本轮已停止，请补充新信息后重试。"
+    seen = list(state.get("tool_calls_seen") or [])
+
+    if int(state.get("step_count") or 0) >= runtime.settings.agent_max_steps:
+        # 工具节点同样检查步数，防止模型连续要求执行工具绕过上限。
+        emit(writer, "token", {"content": limit_notice})
+        node_event(writer, "tools", "end")
+        return {
+            "pending_tool_calls": [],
+            "limit_reached": True,
+            "stop_reason": "step_limit",
+            "final_text": limit_notice,
+            "answer_streamed": True,
+        }
 
     for index, call in enumerate(calls):
         if used >= runtime.settings.agent_max_tool_calls:
             emit(writer, "token", {"content": limit_notice})
             limit_reached = True
+            limit_text = limit_notice
+            stop_reason = stop_reason or "tool_limit"
             break
-        used += 1
         function = call.get("function") or {}
         name = str(function.get("name") or "")
-        spec = runtime.tool_runtime.registry.get(name)
         arguments = _parse_arguments(function.get("arguments"))
+        fingerprint = _tool_fingerprint(name, arguments)
+        if fingerprint in seen:
+            # 同一工具同一参数只执行一次；重复说明模型在原地打转。
+            emit(writer, "token", {"content": duplicate_notice})
+            limit_reached = True
+            limit_text = duplicate_notice
+            stop_reason = "duplicate_tool_call"
+            break
+        seen.append(fingerprint)
+        used += 1
+        spec = runtime.tool_runtime.registry.get(name)
         call_id = call.get("id") or f"call_{uuid4().hex[:12]}"
         emit(
             writer,
@@ -557,6 +708,21 @@ async def execute_tools(state: AgentState, config: RunnableConfig) -> dict[str, 
             token_usage=pending_usage if index == 0 else None,
             deadline=runtime.deadline,
         )
+        # 回执编号按本轮工具顺序生成，模型可用 [D1]、[D2] 标注数据出处。
+        receipt = {**(execution.receipt or {}), "kind": "business", "index": used}
+        # 确认卡片需要提前知道是否建议转人工，避免前端再推导一次业务规则。
+        preview = (execution.confirmation or {}).get("draft") or {}
+        reasons = handoff_reasons(preview, runtime.settings.handoff_amount_threshold)
+        handoff = bool(reasons)
+        confirmation_payload = (
+            {
+                **execution.confirmation,
+                "handoff_required": handoff,
+                "handoff_reasons": reasons,
+            }
+            if execution.confirmation
+            else None
+        )
         emit(
             writer,
             "tool_result",
@@ -567,16 +733,23 @@ async def execute_tools(state: AgentState, config: RunnableConfig) -> dict[str, 
                 "ok": execution.result.get("ok", False),
                 "data": execution.result.get("data"),
                 "error": execution.result.get("error"),
-                "confirmation": execution.confirmation,
+                "confirmation": confirmation_payload,
                 "status": execution.status,
                 "duration_ms": execution.duration_ms,
+                # 回执随工具结果一起下发，前端可展开查看来源与观测时间。
+                "receipt": receipt,
             },
         )
+        # 模型看到的工具结果附带回执，回答中的业务数字可以标注对应回执。
+        tool_payload = {
+            **execution.result,
+            "receipt": receipt,
+        }
         messages.append(
             {
                 "role": "tool",
                 "tool_call_id": call_id,
-                "content": json.dumps(execution.result, ensure_ascii=False),
+                "content": json.dumps(tool_payload, ensure_ascii=False),
             }
         )
         last_tool = {
@@ -591,11 +764,28 @@ async def execute_tools(state: AgentState, config: RunnableConfig) -> dict[str, 
             pending_confirmation = {
                 "tool_name": name,
                 "tool_call_id": call.get("id"),
-                "preview": execution.confirmation.get("draft") or {},
+                "preview": preview,
                 "expires_at": execution.confirmation.get("expires_at"),
                 "ttl_seconds": execution.confirmation.get("ttl_seconds"),
                 "thread_id": runtime.thread_id,
+                # 命中任一复核条件时把决定权交回人工，而不是让模型继续推进。
+                "handoff_required": handoff,
+                "handoff_reasons": reasons,
             }
+            if handoff:
+                reason_text = "、".join(
+                    HANDOFF_REASON_LABELS.get(reason, reason) for reason in reasons
+                )
+                emit(
+                    writer,
+                    "warning",
+                    {
+                        "message": (
+                            "本次申请建议由采购员复核后再点确认创建："
+                            f"{reason_text}。"
+                        )
+                    },
+                )
             emit(
                 writer,
                 "token",
@@ -607,15 +797,18 @@ async def execute_tools(state: AgentState, config: RunnableConfig) -> dict[str, 
     update: AgentState = {
         "chat_messages": messages,
         "tool_calls_used": used,
+        "step_count": int(state.get("step_count") or 0) + 1,
+        "tool_calls_seen": seen,
         "pending_tool_calls": [],
         "pending_usage": pending_usage,
         "last_tool": last_tool,
         "pending_confirmation": pending_confirmation,
         "limit_reached": limit_reached,
+        "stop_reason": stop_reason or ("tool_limit" if limit_reached else "completed"),
     }
     if limit_reached:
         update["answer_streamed"] = True
-        update["final_text"] = limit_notice
+        update["final_text"] = limit_text or limit_notice
     return update
 
 
@@ -671,51 +864,72 @@ async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[
         }
 
     started = time.perf_counter()
+    # 幂等键随请求体下发，业务侧据此识别重放；它不属于业务载荷，不写入对话历史。
+    payload = dict(pending.payload)
+    if pending.idempotency_key:
+        payload["idempotencyKey"] = pending.idempotency_key
     try:
         created = await runtime.business.post(
-            "/purchase-requests", runtime.tool_context.authorization, pending.payload
+            "/purchase-requests", runtime.tool_context.authorization, payload
         )
         if not isinstance(created, dict):
             raise ValueError("业务接口返回结构不符合约定")
     except BusinessError as error:
+        # 超时或上游 5xx 时写入可能已经成功，只能标记未知并让用户去列表核对。
+        unknown = error.code in {"timeout", "business_unavailable"} or (
+            error.status_code or 0
+        ) >= 500
+        status = "unknown" if unknown else "failed"
+        content = (
+            "已提交创建请求，但业务服务响应超时，结果未知。"
+            "请稍后到采购申请列表核对，不要重复提交。"
+            if unknown
+            else error.message
+        )
         await record_trace(
             runtime.pool,  # type: ignore[arg-type]
             trace_id=pending.trace_id,
             tool_name=pending.tool_name,
             arguments=pending.preview,
-            status="confirm_failed",
+            status="confirm_unknown" if unknown else "confirm_failed",
             duration_ms=int((time.perf_counter() - started) * 1000),
             error={"code": error.code, "message": error.message},
         )
         node_event(writer, "apply_confirmation", "end")
         return {
             "pending_confirmation": None,
-            "confirmation_status": "failed",
+            "confirmation_status": status,
             "confirmation_error": {"code": error.code, "message": error.message},
-            "final_text": error.message,
+            "final_text": content,
             "answer_streamed": False,
+            "stop_reason": "write_unknown" if unknown else "write_failed",
         }
     except Exception:
+        # 网络中断同样无法判断业务侧是否已提交，按未知处理而不是失败。
         logger.exception("确认创建失败：trace_id=%s", pending.trace_id)
         await record_trace(
             runtime.pool,  # type: ignore[arg-type]
             trace_id=pending.trace_id,
             tool_name=pending.tool_name,
             arguments=pending.preview,
-            status="confirm_failed",
+            status="confirm_unknown",
             duration_ms=int((time.perf_counter() - started) * 1000),
-            error={"code": "internal_error", "message": "确认创建失败"},
+            error={"code": "write_unknown", "message": "确认创建结果未知"},
         )
         node_event(writer, "apply_confirmation", "end")
         return {
             "pending_confirmation": None,
-            "confirmation_status": "failed",
+            "confirmation_status": "unknown",
             "confirmation_error": {
-                "code": "internal_error",
-                "message": "确认创建失败，请稍后重试。",
+                "code": "write_unknown",
+                "message": "确认创建结果未知，请到采购申请列表核对。",
             },
-            "final_text": "确认创建失败，请稍后重试。",
+            "final_text": (
+                "已提交创建请求，但连接中断，结果未知。"
+                "请稍后到采购申请列表核对，不要重复提交。"
+            ),
             "answer_streamed": False,
+            "stop_reason": "write_unknown",
         }
 
     await record_trace(
@@ -736,6 +950,7 @@ async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[
         "confirmation_result": created,
         "final_text": content,
         "answer_streamed": False,
+        "stop_reason": "completed",
     }
 
 
@@ -746,91 +961,16 @@ async def finalize(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
     if not state.get("answer_streamed") and not state.get("fatal_error"):
         content = state.get("final_text") or "本轮处理已结束，请补充问题后重试。"
         emit(writer, "token", {"content": content})
+    # 停止原因与预算用量随 done 事件回传，前端无需依赖服务端日志也能解释结果。
+    emit(
+        writer,
+        "done",
+        {
+            "stop_reason": str(state.get("stop_reason") or "completed"),
+            "tool_calls_used": int(state.get("tool_calls_used") or 0),
+            "model_calls": int(state.get("model_calls") or 0),
+            "step_count": int(state.get("step_count") or 0),
+        },
+    )
     node_event(writer, "finalize", "end")
     return {"finished": True}
-
-
-async def _stream_completion(
-    settings: Any,
-    http: httpx.AsyncClient,
-    messages: list[dict[str, Any]],
-    tools: list[dict[str, Any]],
-    deadline: float,
-    state: dict[str, Any],
-) -> AsyncIterator[AgentEvent]:
-    """调用 OpenAI 兼容流式接口，解析文字增量与工具调用增量。"""
-    remaining = max(deadline - time.monotonic(), 0.1)
-    payload = {
-        "model": settings.llm_model,
-        "stream": True,
-        "messages": messages,
-        "stream_options": {"include_usage": True},
-    }
-    # 匿名或角色没有可用工具时省略 tools，兼容不接受空数组的模型网关。
-    if tools:
-        payload["tools"] = tools
-    headers = {"Authorization": f"Bearer {settings.llm_api_key.get_secret_value()}"}
-    url = f"{settings.llm_base_url.rstrip('/')}/chat/completions"
-    timeout = httpx.Timeout(remaining, connect=min(10, remaining))
-
-    # 少数兼容网关不认 stream_options，遇到 400 时去掉后重试一次。
-    for attempt in range(2):
-        async with http.stream(
-            "POST", url, headers=headers, json=payload, timeout=timeout
-        ) as response:
-            if response.status_code >= 400:
-                body = (await response.aread()).decode("utf-8", "ignore")
-                if attempt == 0 and response.status_code == 400 and "stream_options" in body:
-                    payload.pop("stream_options", None)
-                    continue
-                logger.warning("模型服务返回 HTTP %s", response.status_code)
-                raise AgentUpstreamError(
-                    "llm_unavailable",
-                    "模型服务调用失败，请检查模型配置、网络或额度。",
-                )
-            async for line in response.aiter_lines():
-                if line.startswith("event:"):
-                    continue
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if not data:
-                    continue
-                if data == "[DONE]":
-                    return
-                try:
-                    chunk = json.loads(data)
-                except ValueError as error:
-                    raise AgentUpstreamError(
-                        "llm_invalid_response", "模型返回了无法解析的流式数据。"
-                    ) from error
-                if isinstance(chunk, dict) and chunk.get("error"):
-                    raise AgentUpstreamError(
-                        "llm_unavailable", "模型服务返回错误，请稍后重试。"
-                    )
-                if isinstance(chunk, dict) and chunk.get("usage"):
-                    state["usage"] = chunk["usage"]
-                for choice in chunk.get("choices", []) if isinstance(chunk, dict) else []:
-                    delta = choice.get("delta") or {}
-                    content = delta.get("content")
-                    if isinstance(content, str) and content:
-                        state["content"] += content
-                        yield "token", {"content": content}
-                    for tool_call in delta.get("tool_calls") or []:
-                        index = tool_call.get("index", 0)
-                        current = state["tool_calls"].setdefault(
-                            index,
-                            {
-                                "id": "",
-                                "type": "function",
-                                "function": {"name": "", "arguments": ""},
-                            },
-                        )
-                        if tool_call.get("id"):
-                            current["id"] = tool_call["id"]
-                        function = tool_call.get("function") or {}
-                        if function.get("name"):
-                            current["function"]["name"] += function["name"]
-                        if function.get("arguments"):
-                            current["function"]["arguments"] += function["arguments"]
-            return

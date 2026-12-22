@@ -13,6 +13,7 @@ from app.config import get_settings
 from app.db.connection import create_checkpoint_pool, create_pool
 from app.routers.api import router
 from app.services.confirmations import ConfirmationStore
+from app.services.conversations import ConversationStore
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,8 @@ async def lifespan(application: FastAPI):
         application.state.settings.confirm_ttl_seconds,
         application.state.pool,
     )
+    # 会话与消息持久化到 ai schema，前端刷新后可恢复并按登录账号隔离。
+    application.state.conversations = ConversationStore(application.state.pool)
     pool_opened = False
     try:
         # 数据库离线时仍允许服务启动，健康检查会明确报告 degraded。
@@ -65,7 +68,7 @@ app = FastAPI(title="采购协同 AI", version=get_settings().version, lifespan=
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[origin.strip() for origin in get_settings().cors_origins.split(",")],
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Content-Type", "Authorization"],
 )
 app.include_router(router)

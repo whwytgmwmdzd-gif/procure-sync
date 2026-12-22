@@ -22,6 +22,8 @@ from app.schemas.api import ChatMessage
 from app.services.agent import stream_agent
 from app.services.business_api import BusinessError
 from app.services.confirmations import ConfirmationStore
+from app.services.conversations import ConversationStore
+from app.services.write_drafts import SupplierDraftStore
 
 # 默认单元测试不依赖开发者机器上的数据库和运行服务。
 pytestmark = pytest.mark.skipif(
@@ -286,3 +288,134 @@ def test_langgraph_checkpoint_persists_in_ai_schema_and_resumes():
             connection.execute(
                 "DELETE FROM ai.checkpoints WHERE thread_id = %s", (thread_id,)
             )
+
+
+def test_supplier_write_draft_collects_then_confirms_once():
+    """真实 Postgres 中分轮补全五家供应商后，只能成功确认写入一次。"""
+    initialize()
+    settings = get_settings()
+    session_id = f"db-write-draft-{uuid4()}"
+    cancel_session_id = f"db-write-draft-cancel-{uuid4()}"
+    user_id = "db-write-user"
+
+    class WriteBusiness:
+        """模拟 NestJS 批量接口并记录收到的供应商。"""
+
+        def __init__(self):
+            """初始化只允许确认一次的业务写入记录。"""
+            self.calls: list[dict] = []
+
+        async def post(self, path: str, authorization: str, payload: dict):
+            """只接受批量供应商路径，返回真实结构。"""
+            assert path == "/suppliers/batch"
+            assert authorization == "Bearer owner"
+            self.calls.append(payload)
+            return {
+                "items": [
+                    {"id": f"supplier-{index}", **item}
+                    for index, item in enumerate(payload["suppliers"], start=1)
+                ],
+                "count": len(payload["suppliers"]),
+            }
+
+    business = WriteBusiness()
+
+    async def exercise():
+        """先空草稿再逐轮补齐，最后确认并验证不可重复写入。"""
+        pool = create_pool()
+        async with pool:
+            store = SupplierDraftStore(pool, ttl_seconds=60)
+            first = await store.upsert(session_id, user_id, 5, [])
+            assert first["status"] == "collecting"
+            assert len(first["missing_fields"]) == 5
+            for index in range(1, 6):
+                current = await store.upsert(
+                    session_id,
+                    user_id,
+                    5,
+                    [{"index": index, "code": f"SUP-{index:03d}", "name": f"供应商{index}"}],
+                )
+            assert current["status"] == "pending_confirm"
+            assert current["question"].startswith("5 家供应商信息已齐全")
+            result = await store.confirm(
+                session_id,
+                user_id,
+                "Bearer owner",
+                business,
+            )
+            assert result["ok"] is True
+            assert result["data"]["count"] == 5
+            assert len(business.calls) == 1
+            assert await store.current(session_id, user_id) is None
+            repeated = await store.confirm(
+                session_id,
+                user_id,
+                "Bearer owner",
+                business,
+            )
+            assert repeated["error"]["code"] == "draft_not_ready"
+            assert len(business.calls) == 1
+            await store.upsert(cancel_session_id, user_id, 1, [])
+            cancelled = await store.cancel(cancel_session_id, user_id)
+            assert cancelled["ok"] is True
+            assert await store.current(cancel_session_id, user_id) is None
+            repeated_cancel = await store.cancel(cancel_session_id, user_id)
+            assert repeated_cancel["error"]["code"] == "draft_not_ready"
+
+    try:
+        with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+            runner.run(exercise())
+    finally:
+        with psycopg.connect(settings.database_dsn) as connection:
+            connection.execute(
+                "DELETE FROM ai.write_drafts WHERE session_id IN (%s, %s)",
+                (session_id, cancel_session_id),
+            )
+
+
+def test_conversation_store_persists_lists_and_isolates_users():
+    """真实数据库只允许会话所有者读取和删除，并连续保存多轮消息。"""
+    initialize()
+    settings = get_settings()
+    owner = f"conversation-owner-{uuid4()}"
+    other = f"conversation-other-{uuid4()}"
+
+    async def exercise():
+        """创建一个会话、追加两轮消息，再验证其他用户不可见。"""
+        pool = create_pool()
+        async with pool:
+            store = ConversationStore(pool)
+            conversation = await store.ensure(owner, None, "查询库存预警")
+            conversation_id = str(conversation["id"])
+            assert await store.append_message(
+                owner, conversation_id, "user", "查询库存预警", {"kind": "chat"}
+            )
+            assert await store.append_message(
+                owner,
+                conversation_id,
+                "assistant",
+                "共有 3 条预警",
+                {"kind": "chat", "sources": [], "warning": ""},
+            )
+            items = await store.list_for_user(owner)
+            assert items[0]["id"] == conversation_id
+            assert items[0]["message_count"] == 2
+            detail = await store.get_for_user(owner, conversation_id)
+            assert detail is not None
+            assert [message["role"] for message in detail["messages"]] == [
+                "user",
+                "assistant",
+            ]
+            assert await store.get_for_user(other, conversation_id) is None
+            assert await store.delete_for_user(other, conversation_id) is False
+            assert await store.delete_for_user(owner, conversation_id) is True
+            assert await store.get_for_user(owner, conversation_id) is None
+
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        runner.run(exercise())
+
+    with psycopg.connect(settings.database_dsn) as connection:
+        connection.execute(
+            "DELETE FROM ai.sessions WHERE user_id IN (%s, %s)",
+            (owner, other),
+        )

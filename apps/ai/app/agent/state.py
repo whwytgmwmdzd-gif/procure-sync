@@ -29,6 +29,10 @@ class AgentState(TypedDict, total=False):
     chat_messages: list[dict[str, Any]]
     # 本轮已经执行的工具次数，跨检查点累计。
     tool_calls_used: int
+    # 本轮已经走过的图节点步数，用于兜住模型与工具来回空转。
+    step_count: int
+    # 已执行工具调用的指纹，用于识别模型重复调用同一工具同一参数。
+    tool_calls_seen: list[str]
     # 已调用模型的次数，用于节点事件和调试。
     model_calls: int
     # 无 Key 演示模式的阶段计数。
@@ -59,6 +63,8 @@ class AgentState(TypedDict, total=False):
     last_tool: dict[str, Any] | None
     # 图正常收尾标记，避免同一检查点在调试时重复判断结束状态。
     finished: bool
+    # 本轮停止原因，随 done 事件回传，便于前端解释为什么结束。
+    stop_reason: str
 
 
 @dataclass

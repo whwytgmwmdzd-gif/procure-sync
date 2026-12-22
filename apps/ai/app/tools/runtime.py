@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from psycopg_pool import AsyncConnectionPool
 from pydantic import ValidationError
@@ -29,6 +30,20 @@ class ToolExecution:
     status: str
     duration_ms: int
     confirmation: dict[str, Any] | None = None
+    # 回执记录数据来源接口与观测时间，回答里的业务数字据此可追溯。
+    receipt: dict[str, Any] | None = None
+
+
+def _build_receipt(
+    trace_id: str, tool_name: str, source_scope: str, status: str
+) -> dict[str, Any]:
+    """生成一次工具调用回执；result_ref 同时写入日志和模型上下文。"""
+    return {
+        "result_ref": f"{tool_name}:{trace_id}:{uuid4().hex[:8]}",
+        "source_scope": source_scope,
+        "observed_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "status": status,
+    }
 
 
 def _validation_message(error: ValidationError) -> str:
@@ -160,7 +175,8 @@ class ToolRuntime:
                 logger.exception("确认凭证创建失败：tool=%s trace_id=%s", name, trace_id)
                 result = failure("internal_error", "生成确认凭证失败，请稍后重试。")
                 status = "error"
-        execution = ToolExecution(name, result, status, duration_ms, confirmation)
+        receipt = _build_receipt(trace_id, name, spec.source_scope, status)
+        execution = ToolExecution(name, result, status, duration_ms, confirmation, receipt)
         await self._trace(trace_id, name, arguments, execution, token_usage)
         return execution
 
@@ -228,4 +244,5 @@ class ToolRuntime:
             duration_ms=execution.duration_ms,
             token_usage=token_usage,
             error=execution.result.get("error"),
+            receipt=execution.receipt,
         )
