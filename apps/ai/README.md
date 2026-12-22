@@ -1,6 +1,6 @@
 # AI 服务
 
-Python 3.11+ / FastAPI / Pydantic v2，提供通用对话、采购知识库检索增强问答和 Agent 工具调用。聊天会按问题类型选择 RAG 或工具：制度类问题注入知识库片段，库存、供应商、申请状态、审批待办和建单走工具。业务数据只能通过 `services/business_api.py` 调用 NestJS HTTP 接口；本服务仅读写 PostgreSQL 的 `ai` schema，不直连采购业务表。
+Python 3.11+ / FastAPI / Pydantic v2，提供通用对话、采购知识库检索增强问答、文档治理和 Agent 工具调用。聊天会按问题类型选择 RAG 或工具：制度类问题注入知识库片段，库存、供应商、申请状态、审批待办和建单走工具。业务数据只能通过 `services/business_api.py` 调用 NestJS HTTP 接口；本服务仅读写 PostgreSQL 的 `ai` schema，不直连采购业务表。
 
 ## Agent 架构
 
@@ -59,6 +59,20 @@ PostgreSQL（public 业务表 + ai.tool_traces + ai.confirmations
 ## 显式偏好
 
 `GET /api/ai/preferences` 与 `PUT /api/ai/preferences` 只保存白名单中的 `response_style`（`concise` / `detailed`）和 `use_markdown`，用于调整回答风格，不推断、不保存供应商、价格、审批结论等业务事实。偏好按登录用户隔离；读取失败时对话继续，不把偏好当作权限或业务依据。
+
+## 知识库治理与检索鉴权
+
+知识库文档现在有完整生命周期：`draft`（草稿）→ `pending_review`（待审）→ `published`（已发布），
+支持驳回回草稿、`expires_at` 推导 `expired` 和归档 `archived`。发布记录审核人、审核时间、发布人和发布时间；
+编辑已发布文档会生成新的草稿版本，历史版本不删除；回滚生成带审计的新发布版本；重建索引按内容、
+切块参数与向量空间指纹幂等执行。详细状态机、权限矩阵、迁移/回滚步骤和 API 清单见
+[docs/kb-governance.md](../../docs/kb-governance.md)。
+
+检索权限在数据库召回阶段生效：只命中已发布且处于有效时间窗内的文档，并按 `all`、`roles`、`departments`
+过滤当前用户的可见范围；草稿、待审、过期、归档文档不参与检索。`sources`、提示词引用与工具结果不返回无权文档。
+管理接口使用 `/api/ai/knowledge/*`，需要登录会话及 `knowledge:view` / `knowledge:manage` 权限；
+NestJS 迁移内置 `knowledge-admin` 角色，并在用户会话中返回 `department`。旧 `/api/ai/documents` 上传入口保留，
+但改为要求 `knowledge:manage`，上传成功后仍直接发布以兼容既有调用。
 
 ## 本地启动
 
@@ -156,9 +170,14 @@ curl -N http://localhost:8000/api/ai/chat \
   -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"你好"}],"use_knowledge_base":false}'
 
-# 上传 UTF-8 md / txt 或带文字层的 PDF；扫描件需先 OCR
+# 兼容上传入口：管理员/知识库管理员上传 UTF-8 md / txt 或带文字层 PDF，扫描件需先 OCR
 curl http://localhost:8000/api/ai/documents \
+  -H "Authorization: Bearer $TOKEN" \
   -F 'file=@guide.md' -F 'chunk_size=800' -F 'overlap=120'
+
+# 知识库管理：查询文档列表（查看版本、切块和审计也使用 Bearer 令牌）
+curl 'http://localhost:8000/api/ai/knowledge/documents?page=1&page_size=20' \
+  -H "Authorization: Bearer $TOKEN"
 
 # 返回按余弦相似度降序的 top-k 片段
 curl http://localhost:8000/api/ai/search \
@@ -209,7 +228,11 @@ curl -X PUT http://localhost:8000/api/ai/preferences \
 | `PUT /api/ai/preferences` | 合并白名单偏好并返回完整设置；空字符串删除对应项 |
 | `POST /api/ai/notifications/approvals/filter` | 内部桥接接口，`{new_ids: [...]}`；返回尚未发送过通知的审批单号 |
 | `POST /api/ai/notifications/approvals/record` | 内部桥接接口，`{recorded: n}`；通知发送成功后登记单号，重复登记幂等 |
-| `POST /api/ai/documents` | HTTP 201，`{id, filename, chunk_count, embedding_provider}` |
+| `POST /api/ai/documents` | HTTP 201，`{id, filename, chunk_count, embedding_provider}`；需 `knowledge:manage`，直接发布 |
+| `GET/POST /api/ai/knowledge/documents` | 列表/新建上传草稿；列表支持 `keyword`、`status`、`department`、分页 |
+| `GET/PUT /api/ai/knowledge/documents/{id}` | 详情/编辑生成新草稿版本；详情含版本、切块和审计摘要 |
+| `POST /api/ai/knowledge/documents/{id}/{submit,review,publish,archive,rollback,reindex}` | 生命周期与索引操作；审核请求体 `{decision, comment}`，回滚 `{version_no, reason}` |
+| `GET /api/ai/knowledge/documents/{id}/{versions,chunks}` | 版本历史与切块分页预览 |
 | `POST /api/ai/search` | `{embedding_provider, hits: [{document_id, filename, chunk_index, content, similarity, meta}]}` |
 
 无 Key 聊天会切换到 mock Agent，并先发送一条演示模式告警：
@@ -302,8 +325,11 @@ NestJS 已经封装了登录会话、角色权限、单据状态机、金额计�
 
 | 表 | 关键字段 | 索引 |
 | --- | --- | --- |
-| `ai.documents` | UUID `id`、`filename`、`content_type`、`embedding_provider`、JSONB `meta`、`created_at` | 主键 |
+| `ai.documents` | UUID `id`、`filename`、`content_type`、`embedding_provider`、JSONB `meta`、状态/可见范围/部门/时间窗/当前版本/审核发布字段、`created_at` / `updated_at` | 主键、状态更新时间索引、部门索引 |
 | `ai.chunks` | UUID `id` / `document_id`、`chunk_index`、`content`、`embedding vector(1024)`、JSONB `meta` | 主键、文档+序号唯一索引、向量余弦 HNSW |
+| `ai.document_versions` | UUID `id` / `document_id`、版本号、正文、切块参数、元数据、动作、生命周期、审核/发布审计、源版本、重建指纹 | 主键、文档+版本唯一、版本倒序索引、指纹索引 |
+| `ai.document_version_chunks` | 版本快照切块正文、向量与元数据 | 主键、版本+序号唯一、版本索引 |
+| `ai.document_events` | 生命周期动作、状态流转、操作人与详情 JSON | 主键、文档+时间倒序索引 |
 | `ai.sessions` | UUID `id`、`user_id`、`title`、JSONB `meta`、`created_at` / `updated_at` | 主键、用户+更新时间索引 |
 | `ai.messages` | UUID `id` / `session_id`、`role`、`content`、JSONB `meta`、`created_at` | 主键、会话+时间索引 |
 | `ai.tool_traces` | UUID `id`、`trace_id`、`tool_name`、JSONB `arguments`、`status`、`duration_ms`、`token_usage`、JSONB `error`、`result_ref`、`source_scope`、`observed_at`、`created_at` | 主键、创建时间倒序索引 |
@@ -330,6 +356,6 @@ $env:AI_RUN_DB_TESTS="1"
 .venv\Scripts\python -m pytest tests/test_database.py
 ```
 
-AI 接口仍是开发联调接口；工具调用会把浏览器传入的 `Authorization` 转发给 NestJS，由业务服务实时检查会话与采购权限。调用日志需通过 NestJS 的 `/auth/session` 验证管理员身份；确认 token 绑定生成草案时的登录令牌与角色，真正创建仍由业务服务鉴权。聊天与文档接口尚未统一鉴权，部署范围应为本机或受控内网，不上传涉密业务文档。正式业务开放需补文档归属与检索权限、配额和审计。后续还包括多工具并行、长期语义记忆、RAG 增量更新和真实模型回归评估。
+AI 接口会把浏览器传入的 `Authorization` 转发给 NestJS，由业务服务实时检查会话与采购权限。调用日志需通过 NestJS 的 `/auth/session` 验证管理员身份；确认 token 绑定生成草案时的登录令牌与角色，真正创建仍由业务服务鉴权。知识库管理接口与文档上传已统一要求登录会话及 `knowledge:view` / `knowledge:manage`；检索按当前用户角色与部门过滤，匿名只命中全员可见文档。部署范围仍建议为本机或受控内网，不上传涉密业务文档；正式生产仍需补配额、后台重建队列与组织架构同步，已知边界见 `docs/kb-governance.md`。后续还包括多工具并行、长期语义记忆、RAG 增量更新和真实模型回归评估。
 
 网络受限时，Python 安装可追加 `--index-url https://pypi.tuna.tsinghua.edu.cn/simple`；PostgreSQL 镜像可先执行 `docker compose build --build-arg ALPINE_MIRROR=https://mirrors.aliyun.com/alpine postgres`。镜像源仅在本地构建时指定，不写入运行时业务配置。

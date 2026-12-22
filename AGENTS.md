@@ -423,3 +423,8 @@ packages/shared     前后端共享的 DTO 类型（仅类型，不含运行时�
 - 任务拆分：先保持现有 SSE、确认链路和阈值语义不变，新增可开关的查询改写与精排；再补 42 份制度语料、80 条带 gold 标注的查询和离线评测脚本；最后跑四种模式、答案正确率与单测并更新文档。
 - AI 生成：`query_rewrite.py`、`rerank.py`、`retrieval_metrics.py`、`documents.merge_ranked_lists`、`rag.retrieve_sources` 的可选增强分支；`tests/eval/corpus.yaml`、`rag_queries.yaml`、`rewrite_cache.json`、`scripts/rag_eval.py`、`scripts/rag_answer_eval.py`、`docs/rag-eval.md`、`docs/rag-answer-eval.md` 与 `docs/rag-upgrade.md`。
 - 审查修改：修正模型把多轮问题直接回答成制度条款的问题，加入禁令与少样本后改写稳定输出 JSON；修正本地 ONNX 模型位于 `onnx/` 子目录的查找；将精排默认超时调整到 15 秒以适配 CPU 推理。实测 80 条查询 full 的 Recall@3 0.9750、Recall@5 0.9938、nDCG@5 0.9540；答案正确率 baseline 20/23、full 21/23。`pytest` 94 passed、7 skipped，`ruff check .` 与 `docker compose config --quiet` 通过。
+
+### 知识库文档治理与检索鉴权
+- 任务拆分：先补文档状态机、不可变版本/切块快照、回滚与幂等重建索引，再把可见范围过滤下沉到召回 SQL，随后补 NestJS/Web 权限与部门字段、知识库管理接口和 `/knowledge` 页面，最后验证迁移幂等、1A 检索评测与前后端构建并补文档。
+- AI 生成：`knowledge.py`、`knowledge_access.py`、`documents.py` / `rag.py` 的召回过滤、`ai.document_versions` / `document_version_chunks` / `document_events` 初始化、`/api/ai/knowledge/*` 接口、`users.department` 迁移与 `knowledge-admin` 角色、`knowledge:view/manage` 权限与共享类型、`KnowledgeManagementView.vue` / `knowledge.ts`、人员管理页部门字段、`docs/kb-governance.md` 与 README 说明。
+- 审查修改：修复旧 `meta.effective_from` 非法值在召回 SQL 与初始化回填中的日期转换风险；在临时库实测 Prisma 迁移和 `initialize()` 各执行两次、旧文档默认发布/全员可见且生成迁移快照，普通用户与管理员召回范围符合预期；`ruff`、AI 测试 `105 passed, 7 skipped`、20 条 mock 评估 `20/20`、80 条真实向量检索 full Recall@3 `0.9750`（与 1A 基线一致）、Web 类型检查/生产构建、API 类型检查/Nest 构建及 Compose 配置校验通过；`prisma generate` 因运行中服务锁定引擎文件报 EPERM，未重启服务；真实浏览器联调待验证。
