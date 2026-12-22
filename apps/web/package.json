@@ -13,6 +13,7 @@
   "dependencies": {
     "@element-plus/icons-vue": "2.3.2",
     "@procure-sync/shared": "workspace:*",
+    "@vercel/analytics": "^2.0.1",
     "axios": "1.7.9",
     "echarts": "5.6.0",
     "element-plus": "2.9.3",
