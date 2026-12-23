@@ -130,6 +130,9 @@ jobs:
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
 
+      - name: Prisma 生成
+        run: pnpm --filter api db:generate
+
       - name: 类型检查
         run: pnpm --filter api lint
 
