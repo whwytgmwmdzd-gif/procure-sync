@@ -19,6 +19,8 @@
             class="observability-date-picker"
             @change="refreshData"
           />
+          <el-button @click="goTools">工具清单</el-button>
+          <el-button @click="goAudit">工具审计</el-button>
           <el-button :loading="loading" @click="refreshAll">刷新</el-button>
         </div>
       </div>
@@ -497,6 +499,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useRouter } from 'vue-router'
 
 import BusinessHeading from '@/components/business-heading.vue'
 import {
@@ -518,6 +521,8 @@ import { useUserStore } from '@/stores/user'
 
 /** 当前登录管理员会话，所有观测接口都需要 Bearer 令牌。 */
 const userStore = useUserStore()
+/** 路由器实例，用于跳转到工具清单与工具审计页面。 */
+const router = useRouter()
 /** 是否正在刷新顶部指标和运行列表。 */
 const loading = ref(false)
 /** 运行列表分页加载状态。 */
@@ -988,6 +993,16 @@ function timelineDetail(row: ObservabilityTimelineItem): string {
 onMounted(() => {
   void refreshAll()
 })
+
+/** 跳转到 AI 工具与回执页。 */
+function goTools(): void {
+  void router.push('/ai/tools')
+}
+
+/** 跳转到 AI 工具审计页。 */
+function goAudit(): void {
+  void router.push('/ai/audit')
+}
 </script>
 
 <style scoped>

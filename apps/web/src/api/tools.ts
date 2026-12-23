@@ -14,6 +14,8 @@ export interface ToolGovernance {
   circuit_failure_threshold: number
   /** 熔断后自动恢复等待秒数。 */
   circuit_reset_seconds: number
+  /** 业务数据范围：department 表示按当前账号部门隔离。 */
+  data_scope: string
 }
 
 /** 工具目录条目，管理员可据此了解模型可调用的能力边界。 */
@@ -36,6 +38,8 @@ export interface ToolCatalogItem {
   required_permissions: string[]
   /** 业务数据来源接口。 */
   source_scope: string
+  /** 业务数据范围：department 表示按部门行级隔离。 */
+  data_scope: string
   /** 当前是否启用。 */
   enabled: boolean
   /** 超时、重试与熔断策略。 */

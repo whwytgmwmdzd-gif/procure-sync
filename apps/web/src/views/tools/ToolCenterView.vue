@@ -8,6 +8,8 @@
           description="查看模型可调用的工具、治理策略与写操作确认回执；结果未知的回执可人工核对处置。"
         />
         <div class="toolbar-actions">
+          <el-button @click="goAudit">工具审计</el-button>
+          <el-button @click="goObservability">运行观测</el-button>
           <el-button :loading="loading" @click="refreshAll">刷新</el-button>
         </div>
       </div>
@@ -33,6 +35,9 @@
             <template #default="{ row }">
               <span>{{ row.required_permissions.join('、') || '无' }}</span>
             </template>
+          </el-table-column>
+          <el-table-column label="数据范围" min-width="110">
+            <template #default="{ row }">{{ dataScopeLabel(row.data_scope) }}</template>
           </el-table-column>
           <el-table-column label="治理策略" min-width="200">
             <template #default="{ row }">
@@ -145,6 +150,7 @@
         <el-descriptions-item label="工具名">{{ selectedTool.name }}</el-descriptions-item>
         <el-descriptions-item label="类型">{{ selectedTool.read_only ? '只读' : '写入' }}</el-descriptions-item>
         <el-descriptions-item label="所需权限">{{ selectedTool.required_permissions.join('、') || '无' }}</el-descriptions-item>
+        <el-descriptions-item label="数据范围">{{ dataScopeLabel(selectedTool.data_scope) }}</el-descriptions-item>
         <el-descriptions-item label="数据来源">{{ selectedTool.source_scope || '—' }}</el-descriptions-item>
         <el-descriptions-item label="需确认">{{ selectedTool.confirm_required ? '是' : '否' }}</el-descriptions-item>
         <el-descriptions-item label="启用状态">{{ selectedTool.enabled ? '启用' : '停用' }}</el-descriptions-item>
@@ -223,6 +229,7 @@
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 
 import BusinessHeading from '@/components/business-heading.vue'
 import {
@@ -239,6 +246,8 @@ import { useUserStore } from '@/stores/user'
 
 /** 登录用户状态，提供管理员 Bearer 令牌。 */
 const userStore = useUserStore()
+/** 路由器实例，用于跳转到工具审计与运行观测页面。 */
+const router = useRouter()
 /** 当前页签。 */
 const activeTab = ref<'catalog' | 'receipts'>('catalog')
 /** 工具目录加载状态。 */
@@ -311,6 +320,13 @@ function statusType(status: string): 'success' | 'warning' | 'danger' | 'info' |
 /** 工具中文名，未知工具直接回显内部名。 */
 function toolLabel(name: string): string {
   return catalog.value.find((item) => item.name === name)?.display || name
+}
+
+/** 工具数据范围中文名。 */
+function dataScopeLabel(scope: string): string {
+  if (scope === 'department') return '按部门隔离'
+  if (scope === 'global') return '全局主数据'
+  return scope || '—'
 }
 
 /** 格式化时间，空值显示占位符。 */
@@ -430,6 +446,16 @@ async function resolveReceipt(resolution: 'succeeded' | 'failed'): Promise<void>
 onMounted(() => {
   void refreshAll()
 })
+
+/** 跳转到 AI 工具审计页。 */
+function goAudit(): void {
+  void router.push('/ai/audit')
+}
+
+/** 跳转到 AI 运行观测页。 */
+function goObservability(): void {
+  void router.push('/ai/observability')
+}
 </script>
 
 <style scoped>

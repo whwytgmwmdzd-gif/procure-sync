@@ -73,6 +73,7 @@ import {
   DataAnalysis,
   DataBoard,
   Document,
+  DocumentChecked,
   House,
   Menu,
   Money,
@@ -170,7 +171,8 @@ const navigation = computed(() => {
           : []),
         ...(userStore.can('settings:view') ? [item('/material-options', Setting)] : []),
         ...(userStore.isAdmin ? [item('/ai/observability', DataAnalysis)] : []),
-        ...(userStore.isAdmin ? [item('/ai/tools', Tools)] : [])
+        ...(userStore.isAdmin ? [item('/ai/tools', Tools)] : []),
+        ...(userStore.isAdmin ? [item('/ai/audit', DocumentChecked)] : [])
       ]
     }
   ]

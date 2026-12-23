@@ -244,7 +244,11 @@
           <el-input v-model="userForm.displayName" placeholder="显示在申请人、审批人位置" />
         </el-form-item>
         <el-form-item label="所属部门">
-          <el-input v-model="userForm.department" maxlength="128" placeholder="用于知识库按部门授权，可留空" />
+          <el-input
+            v-model="userForm.department"
+            maxlength="128"
+            placeholder="用于业务数据隔离与知识库部门授权，留空归入未分配部门"
+          />
         </el-form-item>
         <el-form-item label="角色" required>
           <el-select v-model="userForm.roleId" style="width: 100%" placeholder="选择角色">
@@ -378,7 +382,7 @@ const savingUser = ref(false)
 const userForm = reactive({
   username: '',
   displayName: '',
-  /** 用户所属部门，用于知识库按部门控制可见范围。 */
+  /** 用户所属部门，用于业务数据行级隔离与知识库部门授权。 */
   department: '',
   roleId: '',
   status: 'enabled' as 'enabled' | 'disabled',
