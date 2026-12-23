@@ -51,10 +51,13 @@ PostgreSQL（public 业务表 + ai.tool_traces + ai.confirmations
 | `get_inventory_movements` | 只读，直接执行 | `inventory:read` | `material_name?`、`type?`、`limit?` | 查最近库存流水与关联单号 |
 | `list_pending_approvals` | 只读，直接执行 | `approval:read` | `limit?` | 查当前审批人的待办队列，仅管理员/审批员可用 |
 | `create_purchase_request_draft` | 写入，必须确认 | `purchase_request:create` | `items[]`、`supplier_id?`、`remark?` | 校验物料/供应商并生成待确认草案，不落库 |
+| `decide_purchase_request` | 写入，必须确认 | `approval:read` + `approval:approve`/`approval:reject` | `request_no`、`action`、`comment?` | 校验申请状态与审批权限并生成通过/驳回草案，确认后审批 |
 
 权限矩阵位于 `app/tools/permissions.py`：`/api/ai/chat` 先用当前 `Authorization` 调 NestJS `/auth/session` 解析角色，优先把会话返回的 `permissions` 映射为 AI 工具权限，只把当前账号可用的工具声明发给模型；执行层再校验一次，模型虚构工具名也无法绕过。匿名访客仍可做知识库问答，但不会获得任何业务工具；登录校验失败时发送 `warning` 事件并按匿名处理。
 
 采购申请模型没有供应商外键，`supplier_id` 只写入申请事由备忘，避免伪造不存在的关联。写入工具第一次执行只返回 `pending_confirmation` 和一次性 token；图在 `await_confirmation` 节点 `interrupt`，`POST /api/ai/confirm` 校验 token、账号归属与当前角色后恢复图，由 `apply_confirmation` 节点调用 NestJS 创建申请。`POST /api/ai/cancel` 消费 token 并以 `cancelled` 恢复图，不写业务表。
+
+审批写工具 `decide_purchase_request` 复用同一条确认链路：聊天阶段只生成通过/驳回草案，确认后由 `apply_confirmation` 调用 `/purchase-requests/{id}/approve|reject`。创建和审批确认都会写 `ai.tool_receipts`，记录确认人、角色、时间、参数摘要、三态结果与 `run_id`/`thread_id`；超时、5xx 或连接中断保持 `unknown`，管理员可在 `/ai/tools` 的确认回执页人工核对并留痕。读工具可配置一次超时重试与短时熔断，写工具不自动重试。n8n 时代的多轮写草稿接口默认下线（`AI_LEGACY_WRITE_DRAFTS_ENABLED=false`，返回 410），代码与 `ai.write_drafts` 仅保留兼容，不再作为网页写路径。完整治理策略、页面入口和局限见 [docs/tool-platform.md](../../docs/tool-platform.md)。
 
 转人工不再只看金额：金额达到阈值、明细缺少预计单价、存在重复物料、明细超过 5 条或单条数量超过 1000，都会在确认卡片返回 `handoff_required=true` 与 `handoff_reasons`，由前端提示采购员复核。金额阈值由 `AI_HANDOFF_AMOUNT_THRESHOLD` 控制，置 0 只关闭金额条件。
 
@@ -128,6 +131,7 @@ Linux/macOS 使用 `.venv/bin/python`。也可使用 `uv venv --python 3.11`、`
 | `AI_AGENT_TIMEOUT_SECONDS` | `30`，整轮对话墙钟上限，包含模型与工具耗时 |
 | `AI_TOOL_TIMEOUT_SECONDS` | `8`，单个工具默认超时 |
 | `AI_CONFIRM_TTL_SECONDS` | `300`，写入类工具确认 token 有效期 |
+| `AI_LEGACY_WRITE_DRAFTS_ENABLED` | `false`；n8n 旧多轮写草稿接口默认返回 410，仅迁移排障时临时开启 |
 | `AI_HANDOFF_AMOUNT_THRESHOLD` | `50000`，达到该金额建议转采购员复核；0 关闭金额条件 |
 | `VITE_AI_BASE_URL` | 本地前端默认 `http://localhost:8000`；Compose 默认 `/` 走 Nginx 同源代理，属于构建时配置 |
 
@@ -224,6 +228,11 @@ curl -X PUT http://localhost:8000/api/ai/preferences \
 | `POST /api/ai/chat` | `text/event-stream`，依次可能收到 `thread`、`run`、`node`、`sources`、`tool_call`、`tool_result`、`token`、`warning`、`error`、`done`、`message` 事件，最后 `data: [DONE]` |
 | `POST /api/ai/confirm` | `{ok, data: {request}, error}`；消费 token 后恢复图并创建申请 |
 | `POST /api/ai/cancel` | `{ok, data: {cancelled}, error}`；消费 token 并取消图中断，不写业务表 |
+| `GET /api/ai/tools` | 管理员工具目录：参数 schema、读写类型、权限、确认要求、超时/重试/熔断与启用状态 |
+| `PUT /api/ai/tools/{name}` | 管理员启用/停用工具；下一轮请求生效 |
+| `GET /api/ai/tool-receipts` | 管理员分页查询写操作确认回执，可按状态、工具、确认人和时间筛选 |
+| `GET /api/ai/tool-receipts/{id}` | 管理员查看回执参数、预览、三态结果、确认人与处置记录 |
+| `POST /api/ai/tool-receipts/{id}/resolve` | 对 `unknown` 回执人工处置：`{resolution: succeeded\|failed, note}` |
 | `GET /api/ai/traces` | 管理员会话可查 `{items: [...]}`，最近 20 条工具调用日志，可用 `limit` 调整到 1–100 |
 | `GET /api/ai/tasks` | 当前登录账号最近的任务 `{items: [...]}`，含线程、状态、停止原因和结果单号 |
 | `GET /api/ai/feedback/mine?thread_id=` | 当前登录用户自己的反馈 `{items: [...]}`，用于历史会话回显 |
@@ -299,8 +308,10 @@ data: {"message": "知识库检索失败，本轮仅使用通用对话。"}
 - 每次图调用墙钟上限 30 秒，覆盖知识库检索、模型与 mock 工具路径；人工等待确认的时间不计入恢复后的 30 秒；单个工具默认 8 秒，失败时返回可读提示。
 - 参数先经 Pydantic 校验；HTTP 4xx/5xx、超时和未预期异常都转换为 `ok=false` 的结构化中文错误。
 - 工具按角色权限矩阵过滤并二次校验；未登录或会话失效时不开放业务工具，避免模型接触到越权能力。
-- 写入工具只生成草案，返回 `pending_confirmation` 与一次性 token；图在 `await_confirmation` 节点中断，`POST /api/ai/confirm` 原子消费 token、重新校验角色并恢复图，由 `apply_confirmation` 调用 NestJS 创建申请；`POST /api/ai/cancel` 不写业务表。
+- 写入工具只生成草案，返回 `pending_confirmation` 与一次性 token；图在 `await_confirmation` 节点中断，`POST /api/ai/confirm` 原子消费 token、重新校验角色并恢复图，由 `apply_confirmation` 按工具类型调用 NestJS 创建申请或审批；`POST /api/ai/cancel` 不写业务表。
 - 确认写入带 `idempotencyKey`；超时、5xx 或网络中断时返回 `write_unknown` 并提示到业务列表核对，不能当作失败盲目重试。
+- 读工具默认允许 1 次超时/上游失败重试与 3 次连续失败后的短时熔断；写工具 `idempotent=false`、`max_retries=0`，不会自动重试。
+- 每次写操作确认创建 `ai.tool_receipts`，记录确认人、角色、时间、参数摘要和三态结果；管理员可在 `/ai/tools` 查看工具目录、切换启停并处置 `unknown` 回执。
 - 每次工具调用写入 `ai.tool_traces`，包含 `trace_id`、工具名、参数摘要、耗时、状态和模型返回的 `token_usage`；`GET /api/ai/traces` 默认返回最近 20 条。
 - 工具调用同时写入 `run_id` 关联 `ai.runs`；LangGraph 节点、模型调用（模型名、提示词版本、TTFT、token）与检索改写/召回/精排耗时写入 `ai.spans`，采集或落库失败不阻断聊天。
 - 用户点赞/点踩写入 `ai.feedback`，管理员可将运行标记为 `ai.bad_cases` 候选并导出评测 YAML；正式 20/80 条基准集不被自动修改。
@@ -369,6 +380,8 @@ NestJS 已经封装了登录会话、角色权限、单据状态机、金额计�
 | `ai.feedback` | `user_id`、`run_id`、`thread_id`、`message_id`、`rating`（`-1` / `1`）、`reasons`、`comment`、时间戳 | 主键、`(user_id, message_id)` 唯一、运行+更新时间、更新时间索引 |
 | `ai.bad_cases` | `run_id`、`feedback_id`、`target`（`agent` / `rag`）、`status`、`note`、JSONB `candidate`、`created_by`、时间戳 | 主键、`(run_id, target)` 唯一、创建时间索引 |
 | `ai.confirmations` | `token_hash` 主键、`tool_name`、`trace_id`、`authorization_hash`、JSONB `payload` / `preview`、`thread_id`、`idempotency_key`、`expires_at`、`created_at` | 主键、过期时间索引 |
+| `ai.tool_receipts` | UUID `id`、`run_id`、`thread_id`、唯一 `idempotency_key`、`tool_name`、`action`、`status`（待确认/成功/失败/未知/取消/失效）、确认人与角色、`params` / `preview` / `result` / `error`、业务单号、人工处置审计 | 主键、幂等键唯一、创建时间、状态+创建时间、确认人+创建时间索引 |
+| `ai.tool_settings` | 工具名主键、启用布尔、更新人与时间 | 主键；缺少行等价于启用 |
 | `ai.write_drafts` | UUID `id`、会话、用户、操作、状态、JSONB `payload` / `missing_fields` / `result` / `error`、`expires_at` | 活动草稿唯一索引、过期时间索引 |
 | `ai.tasks` | UUID `id`、`thread_id`、`user_id`、`title`、`status`、`stop_reason`、`result_ref`、`prompt_version`、时间戳 | 主键、用户/线程索引 |
 | `ai.user_preferences` | `user_id` + `key` 主键、`value`、`updated_at` | 主键、更新时间索引 |

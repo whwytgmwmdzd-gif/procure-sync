@@ -204,7 +204,7 @@ pnpm --filter api db:studio         # 打开 Prisma Studio
 
 ## AI 服务与助手入口
 
-新增 `apps/ai`（Python 3.11+ / FastAPI / Pydantic v2 / LangGraph），提供 `/api/ai/health`、流式 `/chat`、历史会话、文档上传 `/documents`、向量检索 `/search` 和知识库治理接口 `/api/ai/knowledge/*`。采购协同中心与后台右下角均可打开 AI 助手，支持多轮、增量输出、工具调用、写操作确认、停止生成和刷新后恢复历史；现有采购流程与权限规则不变。管理后台新增 `/knowledge`“知识库管理”入口，支持文档状态流转、编辑版本、审核发布、归档、回滚、重建索引及按角色/部门控制检索可见范围。
+新增 `apps/ai`（Python 3.11+ / FastAPI / Pydantic v2 / LangGraph），提供 `/api/ai/health`、流式 `/chat`、历史会话、文档上传 `/documents`、向量检索 `/search` 和知识库治理接口 `/api/ai/knowledge/*`。采购协同中心与后台右下角均可打开 AI 助手，支持多轮、增量输出、工具调用、写操作确认、停止生成和刷新后恢复历史；现有采购流程与权限规则不变。管理后台新增 `/knowledge`“知识库管理”入口，支持文档状态流转、编辑版本、审核发布、归档、回滚、重建索引及按角色/部门控制检索可见范围；新增 `/ai/tools`“AI 工具与回执”管理员入口，展示工具参数与治理策略、启停工具，并查看采购申请创建与审批的确认回执、三态结果和未知结果人工处置。
 
 本地先在根目录创建 `.env`，执行 `docker compose up -d postgres` 准备支持 pgvector 的 PostgreSQL 16。随后执行：
 
@@ -224,7 +224,7 @@ Linux/macOS 将 `.venv\Scripts\python` 换成 `.venv/bin/python`。根目录 `pn
 
 聊天链路固定使用 Python/LangGraph（`AI_AGENT_BACKEND=python`）。n8n 只保留一个已启用的「采购审批待办通知」工作流：每 30 分钟查询待审批，通过 `ai.approval_notifications` 去重后发送到 `N8N_NOTIFY_WEBHOOK_URL`；原聊天工作流已归档到 `n8n/workflows/archive/`，不再参与对话。配置和手动验证命令见 [docs/n8n.md](docs/n8n.md)。
 
-知识库文档已接入生命周期、不可变版本快照、审计事件、检索阶段权限过滤和管理页面；状态机、权限矩阵、迁移/回滚与已知限制见 [docs/kb-governance.md](docs/kb-governance.md)。LangGraph 负责编排、状态和人工确认恢复，检查点只写 `ai` schema；采购数据仍只能通过 NestJS HTTP 接口读取。图结构、状态字段、检查点表、`interrupt/resume` 和未完成项见 [docs/langgraph-agent.md](docs/langgraph-agent.md)。
+知识库文档已接入生命周期、不可变版本快照、审计事件、检索阶段权限过滤和管理页面；状态机、权限矩阵、迁移/回滚与已知限制见 [docs/kb-governance.md](docs/kb-governance.md)。LangGraph 负责编排、状态和人工确认恢复，检查点只写 `ai` schema；采购数据仍只能通过 NestJS HTTP 接口读取。图结构、状态字段、检查点表、`interrupt/resume` 和未完成项见 [docs/langgraph-agent.md](docs/langgraph-agent.md)。工具超时/重试/熔断、写操作确认执行、`ai.tool_receipts` 三态回执、管理 API 与页面入口见 [docs/tool-platform.md](docs/tool-platform.md)。
 
 ### 双账号验收
 
