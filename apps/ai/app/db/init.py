@@ -505,6 +505,64 @@ def initialize() -> None:
             CREATE INDEX IF NOT EXISTS tool_receipts_user_created_idx
             ON ai.tool_receipts (confirmed_by, created_at DESC)
         """)
+        # 全量工具审计独立于确认回执，覆盖读工具、越权拒绝、确认门禁与写入结果。
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ai.tool_audit_logs (
+                id uuid PRIMARY KEY,
+                user_id text NOT NULL DEFAULT '',
+                user_name text NOT NULL DEFAULT '',
+                role text NOT NULL DEFAULT '',
+                department text NOT NULL DEFAULT '',
+                tool_name text NOT NULL DEFAULT '',
+                display text NOT NULL DEFAULT '',
+                read_write text NOT NULL DEFAULT 'read',
+                action text NOT NULL DEFAULT 'tool_call',
+                arguments jsonb NOT NULL DEFAULT '{}',
+                result_status text NOT NULL DEFAULT '',
+                result jsonb NOT NULL DEFAULT '{}',
+                error_message text NOT NULL DEFAULT '',
+                confirmation_required boolean NOT NULL DEFAULT false,
+                confirmation_status text NOT NULL DEFAULT '',
+                confirmed_by text NOT NULL DEFAULT '',
+                confirmed_by_name text NOT NULL DEFAULT '',
+                confirmed_role text NOT NULL DEFAULT '',
+                confirmed_department text NOT NULL DEFAULT '',
+                confirmed_at timestamptz,
+                allowed boolean NOT NULL DEFAULT true,
+                deny_reason text NOT NULL DEFAULT '',
+                run_id text NOT NULL DEFAULT '',
+                trace_id text NOT NULL DEFAULT '',
+                thread_id text NOT NULL DEFAULT '',
+                receipt_id text NOT NULL DEFAULT '',
+                source_scope text NOT NULL DEFAULT '',
+                duration_ms integer NOT NULL DEFAULT 0,
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS tool_audit_created_idx
+            ON ai.tool_audit_logs (created_at DESC, id DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS tool_audit_user_created_idx
+            ON ai.tool_audit_logs (user_id, created_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS tool_audit_department_created_idx
+            ON ai.tool_audit_logs (department, created_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS tool_audit_tool_created_idx
+            ON ai.tool_audit_logs (tool_name, created_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS tool_audit_result_created_idx
+            ON ai.tool_audit_logs (result_status, allowed, created_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS tool_audit_run_idx
+            ON ai.tool_audit_logs (run_id, trace_id)
+        """)
         # 管理员工具开关只保存显式停用状态，缺省行等价于启用。
         connection.execute("""
             CREATE TABLE IF NOT EXISTS ai.tool_settings (
@@ -709,7 +767,7 @@ def initialize() -> None:
             ON ai.approval_notifications (notified_at DESC)
         """)
     print(
-        f"AI schema 初始化成功：19 张业务表，embedding=vector({dim})；"
+        f"AI schema 初始化成功：20 张业务表，embedding=vector({dim})；"
         "LangGraph 检查点表在服务启动时创建"
     )
 

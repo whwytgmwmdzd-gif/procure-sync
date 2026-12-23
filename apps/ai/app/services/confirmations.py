@@ -187,6 +187,35 @@ class ConfirmationStore:
             self._items.pop(token, None)
         return "ok", item
 
+    async def inspect(self, token: str, authorization: str) -> tuple[str, PendingWrite | None]:
+        """只读查看凭证状态，用于拒绝或取消动作的审计，不消费 token。"""
+        if self.pool is not None:
+            token_hash = _digest(token)
+            async with self.pool.connection() as connection:
+                cursor = await connection.execute(
+                    """
+                    SELECT tool_name, trace_id, authorization_hash, payload,
+                           preview, expires_at, thread_id, idempotency_key
+                    FROM ai.confirmations WHERE token_hash = %s
+                    """,
+                    (token_hash,),
+                )
+                row = await cursor.fetchone()
+            if row is None or row["expires_at"].timestamp() <= time.time():
+                return "expired", _pending_from_row(row) if row else None
+            if not secrets.compare_digest(
+                row["authorization_hash"], _digest(authorization or "")
+            ):
+                return "forbidden", _pending_from_row(row)
+            return "ok", _pending_from_row(row)
+        async with self._lock:
+            item = self._items.get(token)
+        if item is None or item.expires_at <= time.time():
+            return "expired", item
+        if not secrets.compare_digest(item.authorization_hash, _digest(authorization or "")):
+            return "forbidden", item
+        return "ok", item
+
     def _purge_expired(self) -> None:
         """内存实现每次签发时顺带清理过期项，避免字典无限增长。"""
         now = time.time()

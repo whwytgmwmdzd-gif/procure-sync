@@ -65,6 +65,8 @@ class ToolSpec:
     source_scope: str = ""
     # 管理员可在工具目录中临时停用工具；停用后不再向模型公开，执行层也会拒绝。
     enabled: bool = True
+    # 业务数据范围：department 表示按当前账号部门行级隔离，跨部门授权可见全部。
+    data_scope: str = "department"
 
     def allowed(self, permissions: frozenset[str]) -> bool:
         """权限集合覆盖工具要求时才向模型公开该工具。"""
@@ -79,6 +81,7 @@ class ToolSpec:
             "retry_backoff_seconds": self.retry_backoff_seconds,
             "circuit_failure_threshold": self.circuit_failure_threshold,
             "circuit_reset_seconds": self.circuit_reset_seconds,
+            "data_scope": self.data_scope,
         }
 
 

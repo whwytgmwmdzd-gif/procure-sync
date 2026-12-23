@@ -8,6 +8,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from app.config import Settings
 from app.services.confirmations import ConfirmationStore, PendingWrite
+from app.services.tool_audit import ToolAuditStore
 from app.services.tool_receipts import ToolReceiptStore
 from app.tools.handlers import ToolContext
 from app.tools.runtime import ToolRuntime
@@ -96,5 +97,7 @@ class GraphRuntime:
     observer: Any = None
     # 写操作确认回执仓库，确认与恢复两阶段共写同一条记录。
     receipts: ToolReceiptStore | None = None
+    # 全量工具审计仓库，记录工具调用与确认门禁事件。
+    audits: ToolAuditStore | None = None
     # 供测试或扩展节点读取的附加信息，不参与序列化。
     extras: dict[str, Any] = field(default_factory=dict)

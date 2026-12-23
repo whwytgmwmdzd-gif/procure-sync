@@ -14,6 +14,7 @@ from app.db.connection import create_checkpoint_pool, create_pool
 from app.routers.api import router
 from app.services.confirmations import ConfirmationStore
 from app.services.conversations import ConversationStore
+from app.services.tool_audit import ToolAuditStore, configure_audit_store
 from app.services.tool_receipts import ToolReceiptStore, configure_receipt_store
 from app.tools.settings import ToolSettingsStore, configure_tool_settings
 
@@ -38,8 +39,10 @@ async def lifespan(application: FastAPI):
     application.state.conversations = ConversationStore(application.state.pool)
     # 写操作确认回执与工具开关共享数据库，进程内缓存供图运行时读取。
     application.state.receipt_store = ToolReceiptStore(application.state.pool)
+    application.state.audit_store = ToolAuditStore(application.state.pool)
     application.state.tool_settings = ToolSettingsStore(application.state.pool)
     configure_receipt_store(application.state.receipt_store)
+    configure_audit_store(application.state.audit_store)
     configure_tool_settings(application.state.tool_settings)
     pool_opened = False
     try:

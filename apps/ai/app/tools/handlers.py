@@ -79,6 +79,8 @@ class ToolContext:
     role: str = ""
     # 登录会话中的显示名，用于确认回执记录确认人。
     user_name: str = ""
+    # 登录会话中的所属部门，用于审计与数据范围展示。
+    department: str = ""
     # 权限集合在执行层再次校验，防止模型虚构未公开的工具名。
     permissions: frozenset[str] = frozenset()
     # 当前 LangGraph 会话线程，确认凭证用它恢复暂停的图。

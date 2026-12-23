@@ -14,6 +14,11 @@ from pydantic import ValidationError
 
 from app.services.business_api import BusinessError
 from app.services.confirmations import ConfirmationStore
+from app.services.tool_audit import (
+    ToolAuditStore,
+    get_audit_store,
+    safe_record_audit,
+)
 from app.services.tool_receipts import ToolReceiptStore, get_receipt_store
 from app.services.traces import record_trace
 from app.tools.circuit import CircuitBreaker
@@ -84,6 +89,7 @@ class ToolRuntime:
         pool: AsyncConnectionPool,
         *,
         receipts: ToolReceiptStore | None = None,
+        audits: ToolAuditStore | None = None,
         breaker: CircuitBreaker | None = None,
     ):
         """注册表与确认仓库由应用生命周期创建，执行器本身无全局状态。"""
@@ -92,6 +98,8 @@ class ToolRuntime:
         self.pool = pool
         # 确认回执与工具 trace 分离：trace 记录每次调用，回执只承载写操作生命周期。
         self.receipts = receipts or get_receipt_store()
+        # 全量工具审计独立于确认回执，读工具和拒绝调用也需要留痕。
+        self.audits = audits or get_audit_store()
         # 熔断器按工具名共享，读工具连续超时后不影响其他工具。
         self.breaker = breaker or CircuitBreaker()
 
@@ -110,20 +118,26 @@ class ToolRuntime:
         if not spec:
             error = {"code": "unknown_tool", "message": f"不存在名为『{name}』的工具。"}
             execution = ToolExecution(name, failure(error["code"], error["message"]), "error", 0)
-            await self._trace(trace_id, name, raw_arguments, execution, token_usage)
-            return execution
+            return await self._finish(
+                execution, trace_id, name, raw_arguments, token_usage, spec, context,
+                allowed=False, deny_reason="unknown_tool", audit_status="unknown_tool",
+            )
 
         # 模型可能虚构未公开的工具名，执行前必须按当前用户权限再过一次。
         if not spec.allowed(context.permissions):
             message = f"当前账号无权使用『{spec.display or name}』，请登录具备权限的账号后重试。"
             execution = ToolExecution(name, failure("forbidden_tool", message), "forbidden", 0)
-            await self._trace(trace_id, name, raw_arguments, execution, token_usage)
-            return execution
+            return await self._finish(
+                execution, trace_id, name, raw_arguments, token_usage, spec, context,
+                allowed=False, deny_reason="forbidden_tool", audit_status="forbidden",
+            )
         if not spec.enabled:
             message = f"工具『{spec.display or name}』已被管理员停用，请稍后再试。"
             execution = ToolExecution(name, failure("tool_disabled", message), "disabled", 0)
-            await self._trace(trace_id, name, raw_arguments, execution, token_usage)
-            return execution
+            return await self._finish(
+                execution, trace_id, name, raw_arguments, token_usage, spec, context,
+                allowed=False, deny_reason="tool_disabled", audit_status="disabled",
+            )
 
         # 熔断窗口内不触达业务接口，直接返回可读错误，避免连续拖慢整轮。
         if not self.breaker.allow(name):
@@ -132,14 +146,19 @@ class ToolRuntime:
                 "请稍后再试或缩小查询范围。"
             )
             execution = ToolExecution(name, failure("circuit_open", message), "circuit_open", 0)
-            await self._trace(trace_id, name, raw_arguments, execution, token_usage)
-            return execution
+            return await self._finish(
+                execution, trace_id, name, raw_arguments, token_usage, spec, context,
+                allowed=False, deny_reason="circuit_open", audit_status="circuit_open",
+            )
 
         arguments, parse_error = self._parse_arguments(raw_arguments)
         if parse_error:
             execution = ToolExecution(name, parse_error, "invalid_arguments", 0)
-            await self._trace(trace_id, name, raw_arguments, execution, token_usage)
-            return execution
+            return await self._finish(
+                execution, trace_id, name, raw_arguments, token_usage, spec, context,
+                allowed=False, deny_reason="invalid_arguments",
+                audit_status="invalid_arguments",
+            )
 
         try:
             params = spec.params_model.model_validate(arguments)
@@ -148,8 +167,11 @@ class ToolRuntime:
             execution = ToolExecution(
                 name, failure("invalid_arguments", message), "invalid_arguments", 0
             )
-            await self._trace(trace_id, name, arguments, execution, token_usage)
-            return execution
+            return await self._finish(
+                execution, trace_id, name, arguments, token_usage, spec, context,
+                arguments=arguments, allowed=False, deny_reason="invalid_arguments",
+                audit_status="invalid_arguments",
+            )
 
         timeout = spec.timeout
         if deadline is not None:
@@ -163,8 +185,10 @@ class ToolRuntime:
                     "timeout",
                     0,
                 )
-                await self._trace(trace_id, name, arguments, execution, token_usage)
-                return execution
+                return await self._finish(
+                    execution, trace_id, name, arguments, token_usage, spec, context,
+                    arguments=arguments, allowed=True, deny_reason="timeout",
+                )
             timeout = min(timeout, remaining)
 
         result = await self._run_handler(
@@ -207,8 +231,21 @@ class ToolRuntime:
                 status = "error"
         receipt = _build_receipt(trace_id, name, spec.source_scope, status)
         execution = ToolExecution(name, result, status, duration_ms, confirmation, receipt)
-        await self._trace(trace_id, name, arguments, execution, token_usage)
-        return execution
+        error = result.get("error") or {}
+        error_code = str(error.get("code") or "")
+        denied = error_code in {
+            "forbidden",
+            "forbidden_tool",
+            "unauthorized",
+            "tool_disabled",
+            "unknown_tool",
+        }
+        return await self._finish(
+            execution, trace_id, name, arguments, token_usage, spec, context,
+            arguments=arguments, allowed=not denied,
+            deny_reason=error_code if denied else "",
+            audit_status=error_code if denied else status,
+        )
 
     async def _run_handler(
         self,
@@ -359,3 +396,62 @@ class ToolRuntime:
             error=execution.result.get("error"),
             receipt=execution.receipt,
         )
+
+    async def _finish(
+        self,
+        execution: ToolExecution,
+        trace_id: str,
+        tool_name: str,
+        raw_arguments: Any,
+        token_usage: int | None,
+        spec: ToolSpec | None,
+        context: ToolContext,
+        *,
+        arguments: Any = None,
+        allowed: bool = True,
+        deny_reason: str = "",
+        audit_status: str | None = None,
+    ) -> ToolExecution:
+        """统一写 trace 与审计，审计失败不会改变工具返回结果。"""
+        await self._trace(trace_id, tool_name, raw_arguments, execution, token_usage)
+        result = execution.result or {}
+        error = result.get("error") or {}
+        confirmation = execution.confirmation or {}
+        if confirmation:
+            confirmation_status = "pending"
+        elif spec and not spec.confirm_required:
+            confirmation_status = "not_required"
+        elif spec and spec.confirm_required and not result.get("ok"):
+            confirmation_status = "failed"
+        else:
+            confirmation_status = ""
+        await safe_record_audit(
+            self.audits,
+            user_id=context.user_id,
+            user_name=context.user_name,
+            role=context.role,
+            department=context.department,
+            tool_name=tool_name,
+            display=spec.display if spec else tool_name,
+            read_write="read" if spec is None or spec.read_only else "write",
+            action="tool_call",
+            arguments=arguments if arguments is not None else raw_arguments,
+            result_status=audit_status or execution.status,
+            result={
+                "ok": bool(result.get("ok")),
+                "data": result.get("data"),
+                "error": result.get("error"),
+            },
+            error_message=str(error.get("message") or ""),
+            confirmation_required=bool(spec and spec.confirm_required),
+            confirmation_status=confirmation_status,
+            run_id=trace_id,
+            trace_id=trace_id,
+            thread_id=context.thread_id,
+            receipt_id=str(confirmation.get("receipt_id") or ""),
+            source_scope=spec.source_scope if spec else "",
+            allowed=allowed,
+            deny_reason=deny_reason,
+            duration_ms=execution.duration_ms,
+        )
+        return execution

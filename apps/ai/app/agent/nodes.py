@@ -22,6 +22,7 @@ from app.schemas.api import ChatMessage
 from app.services.business_api import BusinessError
 from app.services.confirmations import PendingWrite
 from app.services.rag import build_messages
+from app.services.tool_audit import ToolAuditStore, safe_record_audit
 from app.services.traces import record_trace
 from app.tools.handlers import REQUEST_STATUS_LABELS
 from app.tools.registry import openai_schema
@@ -1015,10 +1016,10 @@ async def _mark_receipt(
     *,
     result: Any = None,
     error: Any = None,
-) -> None:
+) -> dict[str, Any] | None:
     """确认回执落库失败只记日志，不能把已完成的业务写入误报成失败。"""
     try:
-        await runtime.receipts.mark_decision(
+        return await runtime.receipts.mark_decision(
             idempotency_key=pending.idempotency_key,
             status=status,
             confirmed_by=runtime.tool_context.user_id,
@@ -1032,6 +1033,59 @@ async def _mark_receipt(
         )
     except Exception:
         logger.warning("确认回执更新失败：trace_id=%s", pending.trace_id, exc_info=True)
+        return None
+
+
+async def _audit_confirmation(
+    runtime: GraphRuntime,
+    pending: PendingWrite,
+    *,
+    action: str,
+    allowed: bool,
+    result_status: str,
+    confirmation_status: str,
+    deny_reason: str = "",
+    result: Any = None,
+    error: Any = None,
+    receipt: dict[str, Any] | None = None,
+) -> None:
+    """记录确认、取消或失效动作；与工具调用分开留痕，失败不影响图恢复。"""
+    context = runtime.tool_context
+    spec = runtime.tool_runtime.registry.get(pending.tool_name)
+    error_payload = error if isinstance(error, dict) else {}
+    # 只有实际通过的确认才记确认人与时间，取消/拒绝/过期仅保留操作账号。
+    confirmed = confirmation_status == "confirmed"
+    await safe_record_audit(
+        runtime.audits or ToolAuditStore(),
+        user_id=context.user_id,
+        user_name=context.user_name,
+        role=context.role,
+        department=context.department,
+        tool_name=pending.tool_name,
+        display=spec.display if spec else pending.tool_name,
+        read_write="write",
+        action=action,
+        arguments=pending.preview,
+        result_status=result_status,
+        result=result if result is not None else {"ok": False, "error": error_payload},
+        error_message=str(error_payload.get("message") or ""),
+        confirmation_required=True,
+        confirmation_status=confirmation_status,
+        confirmed_by=context.user_id if confirmed else "",
+        confirmed_by_name=context.user_name if confirmed else "",
+        confirmed_role=context.role if confirmed else "",
+        confirmed_department=context.department if confirmed else "",
+        confirmed_at=datetime.now(UTC) if confirmed else None,
+        run_id=pending.trace_id,
+        trace_id=pending.trace_id,
+        thread_id=pending.thread_id,
+        receipt_id=str((receipt or {}).get("id") or ""),
+        source_scope=str(
+            (receipt or {}).get("source_scope") or (spec.source_scope if spec else "")
+        ),
+        allowed=allowed,
+        deny_reason=deny_reason,
+    )
 
 
 async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
@@ -1042,8 +1096,20 @@ async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[
     decision = state.get("confirmation_decision")
     pending: PendingWrite | None = runtime.pending_write
     if decision == "cancelled":
+        receipt = None
         if pending is not None:
-            await _mark_receipt(runtime, pending, "cancelled")
+            receipt = await _mark_receipt(runtime, pending, "cancelled")
+            await _audit_confirmation(
+                runtime,
+                pending,
+                action="cancel_write",
+                allowed=False,
+                result_status="cancelled",
+                confirmation_status="cancelled",
+                deny_reason="cancelled_by_user",
+                error={"code": "cancelled_by_user", "message": "用户取消写入，未执行"},
+                receipt=receipt,
+            )
         content = "已取消本次操作，草案不会写入系统。"
         node_event(writer, "apply_confirmation", "end")
         return {
@@ -1054,12 +1120,24 @@ async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[
             "answer_streamed": False,
         }
     if decision != "approved":
+        receipt = None
         if pending is not None:
-            await _mark_receipt(
+            receipt = await _mark_receipt(
                 runtime,
                 pending,
                 "expired",
                 error={"code": "confirmation_expired", "message": "确认凭证已失效"},
+            )
+            await _audit_confirmation(
+                runtime,
+                pending,
+                action="confirm_write",
+                allowed=False,
+                result_status="denied",
+                confirmation_status="declined",
+                deny_reason="confirmation_declined",
+                error={"code": "confirmation_declined", "message": "未获得显式确认，未执行写入"},
+                receipt=receipt,
             )
         content = "确认凭证不存在、已使用或已过期，请重新生成草案。"
         node_event(writer, "apply_confirmation", "end")
@@ -1095,6 +1173,16 @@ async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[
         and isinstance(existing.get("result"), dict)
     ):
         created = existing["result"]
+        await _audit_confirmation(
+            runtime,
+            pending,
+            action="confirm_write",
+            allowed=True,
+            result_status="succeeded",
+            confirmation_status="confirmed",
+            result=created,
+            receipt=existing,
+        )
         status = str(created.get("status") or "draft")
         label = REQUEST_STATUS_LABELS.get(status, status)
         content = (
@@ -1127,11 +1215,23 @@ async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[
             if unknown
             else error.message
         )
-        await _mark_receipt(
+        receipt = await _mark_receipt(
             runtime,
             pending,
             status,
             error={"code": error.code, "message": error.message},
+        )
+        forbidden = error.code in {"forbidden", "unauthorized"} or error.status_code == 403
+        await _audit_confirmation(
+            runtime,
+            pending,
+            action="confirm_write",
+            allowed=not forbidden,
+            result_status="forbidden" if forbidden else status,
+            confirmation_status="confirmed",
+            deny_reason="forbidden" if forbidden else "",
+            error={"code": error.code, "message": error.message},
+            receipt=receipt,
         )
         await record_trace(
             runtime.pool,  # type: ignore[arg-type]
@@ -1154,11 +1254,21 @@ async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[
     except Exception:
         # 网络中断同样无法判断业务侧是否已提交，按未知处理而不是失败。
         logger.exception("确认写入失败：trace_id=%s", pending.trace_id)
-        await _mark_receipt(
+        receipt = await _mark_receipt(
             runtime,
             pending,
             "unknown",
             error={"code": "write_unknown", "message": "确认写入结果未知"},
+        )
+        await _audit_confirmation(
+            runtime,
+            pending,
+            action="confirm_write",
+            allowed=True,
+            result_status="unknown",
+            confirmation_status="confirmed",
+            error={"code": "write_unknown", "message": "确认创建结果未知"},
+            receipt=receipt,
         )
         await record_trace(
             runtime.pool,  # type: ignore[arg-type]
@@ -1185,7 +1295,17 @@ async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[
             "stop_reason": "write_unknown",
         }
 
-    await _mark_receipt(runtime, pending, "succeeded", result=created)
+    receipt = await _mark_receipt(runtime, pending, "succeeded", result=created)
+    await _audit_confirmation(
+        runtime,
+        pending,
+        action="confirm_write",
+        allowed=True,
+        result_status="succeeded",
+        confirmation_status="confirmed",
+        result=created,
+        receipt=receipt,
+    )
     await record_trace(
         runtime.pool,  # type: ignore[arg-type]
         trace_id=pending.trace_id,

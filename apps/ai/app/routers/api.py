@@ -98,6 +98,7 @@ from app.services.tasks import (
     recent_tasks,
     start_task,
 )
+from app.services.tool_audit import ToolAuditStore, get_audit_store, safe_record_audit
 from app.services.tool_receipts import ToolReceiptStore
 from app.services.traces import recent_traces, record_trace
 from app.services.write_drafts import (
@@ -155,6 +156,7 @@ async def health(request: Request) -> dict:
             await connection.execute("SELECT 1 FROM ai.confirmations LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.write_drafts LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.tool_receipts LIMIT 0")
+            await connection.execute("SELECT 1 FROM ai.tool_audit_logs LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.tool_settings LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.tasks LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.runs LIMIT 0")
@@ -243,11 +245,74 @@ async def _login_user(request: Request, authorization: str) -> dict[str, Any]:
 
 
 async def _admin_user(request: Request) -> dict[str, Any]:
-    """观测接口沿用管理员角色校验，不复用普通用户的业务数据权限。"""
+    """AI 管理接口沿用管理员角色校验，不复用普通用户的业务数据权限。"""
     user = await _login_user(request, request.headers.get("authorization", ""))
     if str(user.get("role") or "") != "admin":
-        raise HTTPException(403, "仅管理员可访问 AI 运行观测数据")
+        raise HTTPException(403, "仅管理员可访问 AI 管理与运行数据")
     return user
+
+
+async def _optional_actor(request: Request) -> dict[str, Any]:
+    """拒绝或取消路径尽量解析当前账号；会话失效时不阻断审计留痕。"""
+    try:
+        return await _login_user(request, request.headers.get("authorization", ""))
+    except HTTPException:
+        return {}
+
+
+async def _record_confirmation_audit(
+    request: Request,
+    pending: Any | None,
+    user: dict[str, Any] | None,
+    *,
+    action: str,
+    allowed: bool,
+    result_status: str,
+    confirmation_status: str,
+    deny_reason: str = "",
+    result: Any = None,
+    error: Any = None,
+    receipt: dict[str, Any] | None = None,
+    tool_name: str = "",
+) -> None:
+    """写入确认门禁审计；审计仓库异常只记日志，不影响确认或取消返回。"""
+    store: ToolAuditStore = getattr(request.app.state, "audit_store", None) or get_audit_store()
+    actor = user or {}
+    resolved_tool = str(getattr(pending, "tool_name", "") or tool_name or "write_confirmation")
+    error_payload = error if isinstance(error, dict) else {}
+    # 只有真正通过确认门禁的动作才写确认人，取消、拒绝和失效仍由 user_id 标识操作账号。
+    confirmed = confirmation_status == "confirmed"
+    await safe_record_audit(
+        store,
+        user_id=str(actor.get("id") or ""),
+        user_name=str(actor.get("displayName") or actor.get("name") or ""),
+        role=str(actor.get("role") or ""),
+        department=str(actor.get("department") or ""),
+        tool_name=resolved_tool,
+        display=resolved_tool,
+        read_write="write",
+        action=action,
+        arguments=getattr(pending, "preview", None) or {},
+        result_status=result_status,
+        result=result if result is not None else {"ok": False, "error": error_payload},
+        error_message=str(error_payload.get("message") or ""),
+        confirmation_required=True,
+        confirmation_status=confirmation_status,
+        confirmed_by=str(actor.get("id") or "") if confirmed else "",
+        confirmed_by_name=(
+            str(actor.get("displayName") or actor.get("name") or "") if confirmed else ""
+        ),
+        confirmed_role=str(actor.get("role") or "") if confirmed else "",
+        confirmed_department=str(actor.get("department") or "") if confirmed else "",
+        confirmed_at=datetime.now(UTC) if confirmed and actor else None,
+        run_id=str(getattr(pending, "trace_id", "") or ""),
+        trace_id=str(getattr(pending, "trace_id", "") or ""),
+        thread_id=str(getattr(pending, "thread_id", "") or ""),
+        receipt_id=str((receipt or {}).get("id") or ""),
+        source_scope=str((receipt or {}).get("source_scope") or ""),
+        allowed=allowed,
+        deny_reason=deny_reason,
+    )
 
 
 def _normalized_time_range(
@@ -1378,12 +1443,25 @@ async def _legacy_confirm(
             duration_ms=int((time.perf_counter() - started) * 1000),
             error={"code": error.code, "message": error.message},
         )
-        await _mark_legacy_receipt(
+        receipt = await _mark_legacy_receipt(
             request,
             pending,
             user,
             "unknown" if unknown else "failed",
             error={"code": error.code, "message": error.message},
+        )
+        forbidden = error.code in {"forbidden", "unauthorized"} or error.status_code == 403
+        await _record_confirmation_audit(
+            request,
+            pending,
+            user,
+            action="confirm_write",
+            allowed=not forbidden,
+            result_status="forbidden" if forbidden else ("unknown" if unknown else "failed"),
+            confirmation_status="confirmed",
+            deny_reason="forbidden" if forbidden else "",
+            error={"code": error.code, "message": error.message},
+            receipt=receipt,
         )
         if unknown:
             return failure(
@@ -1401,12 +1479,23 @@ async def _legacy_confirm(
             duration_ms=int((time.perf_counter() - started) * 1000),
             error={"code": "write_unknown", "message": "确认创建结果未知"},
         )
-        await _mark_legacy_receipt(
+        receipt = await _mark_legacy_receipt(
             request,
             pending,
             user,
             "unknown",
             error={"code": "write_unknown", "message": "确认创建结果未知"},
+        )
+        await _record_confirmation_audit(
+            request,
+            pending,
+            user,
+            action="confirm_write",
+            allowed=True,
+            result_status="unknown",
+            confirmation_status="confirmed",
+            error={"code": "write_unknown", "message": "确认创建结果未知"},
+            receipt=receipt,
         )
         return failure(
             "write_unknown",
@@ -1421,7 +1510,18 @@ async def _legacy_confirm(
         status="confirmed",
         duration_ms=int((time.perf_counter() - started) * 1000),
     )
-    await _mark_legacy_receipt(request, pending, user, "succeeded", result=created)
+    receipt = await _mark_legacy_receipt(request, pending, user, "succeeded", result=created)
+    await _record_confirmation_audit(
+        request,
+        pending,
+        user,
+        action="confirm_write",
+        allowed=True,
+        result_status="succeeded",
+        confirmation_status="confirmed",
+        result=created,
+        receipt=receipt,
+    )
     return {"ok": True, "data": {"request": created}, "error": None}
 
 
@@ -1433,11 +1533,11 @@ async def _mark_legacy_receipt(
     *,
     result: Any = None,
     error: Any = None,
-) -> None:
+) -> dict[str, Any] | None:
     """旧凭证直接创建路径同样回写确认回执，保证管理员工作台可见。"""
     store: ToolReceiptStore = request.app.state.receipt_store
     try:
-        await store.mark_decision(
+        return await store.mark_decision(
             idempotency_key=getattr(pending, "idempotency_key", ""),
             status=status,
             confirmed_by=str(user.get("id") or ""),
@@ -1451,6 +1551,7 @@ async def _mark_legacy_receipt(
         )
     except Exception:
         logger.warning("旧确认路径回执更新失败：trace_id=%s", pending.trace_id, exc_info=True)
+        return None
 
 
 async def _resume_pending(
@@ -1486,6 +1587,7 @@ async def _resume_pending(
         thread_id=pending.thread_id,
         pending_write=pending,
         observer=observer,
+        audits=getattr(request.app.state, "audit_store", None) or get_audit_store(),
     )
     graph = build_agent_graph(
         request.app.state.checkpointer or MemorySaver(),
@@ -1548,15 +1650,69 @@ async def _resume_pending(
 async def confirm(body: ConfirmRequest, request: Request) -> dict:
     """用户确认后恢复 LangGraph，由确认节点真正调用业务接口创建申请。"""
     settings = request.app.state.settings
-    if not body.confirmed:
-        return failure("confirmation_required", "请先在确认卡片上确认创建。")
     authorization = request.headers.get("authorization", "")
+    if not body.confirmed:
+        _, pending_for_audit = await request.app.state.confirmations.inspect(
+            body.token, authorization
+        )
+        await _record_confirmation_audit(
+            request,
+            pending_for_audit,
+            await _optional_actor(request),
+            action="confirm_write",
+            allowed=False,
+            result_status="confirmation_required",
+            confirmation_status="declined",
+            deny_reason="confirmation_required",
+            error={
+                "code": "confirmation_required",
+                "message": "用户未确认写入，未执行操作",
+            },
+            tool_name="write_confirmation",
+        )
+        return failure("confirmation_required", "请先在确认卡片上确认创建。")
     token_status, pending = await request.app.state.confirmations.consume(
         body.token, authorization
     )
     if token_status == "forbidden":
+        _, pending_for_audit = await request.app.state.confirmations.inspect(
+            body.token, authorization
+        )
+        await _record_confirmation_audit(
+            request,
+            pending_for_audit,
+            await _optional_actor(request),
+            action="confirm_write",
+            allowed=False,
+            result_status="forbidden",
+            confirmation_status="declined",
+            deny_reason="confirmation_forbidden",
+            error={
+                "code": "confirmation_forbidden",
+                "message": "确认凭证与当前登录账号不匹配",
+            },
+            tool_name="write_confirmation",
+        )
         return failure("confirmation_forbidden", "确认凭证与当前登录账号不匹配，请重新生成草案。")
     if token_status == "expired" or pending is None:
+        _, pending_for_audit = await request.app.state.confirmations.inspect(
+            body.token, authorization
+        )
+        await _record_confirmation_audit(
+            request,
+            pending_for_audit,
+            await _optional_actor(request),
+            action="confirm_write",
+            allowed=False,
+            result_status="expired",
+            confirmation_status="expired",
+            deny_reason="confirmation_expired",
+            error={
+                "code": "confirmation_expired",
+                "message": "确认凭证不存在、已使用或已过期",
+            },
+            tool_name="write_confirmation",
+        )
         return failure("confirmation_expired", "确认凭证不存在、已使用或已过期，请重新生成草案。")
 
     business = BusinessAPI(request.app.state.http, settings.api_base_url)
@@ -1569,24 +1725,59 @@ async def confirm(body: ConfirmRequest, request: Request) -> dict:
             if error.code == "unauthorized"
             else "登录状态校验失败，请稍后重试。"
         )
+        await _record_confirmation_audit(
+            request,
+            pending,
+            {},
+            action="confirm_write",
+            allowed=False,
+            result_status="unauthorized",
+            confirmation_status="declined",
+            deny_reason="unauthorized",
+            error={"code": error.code, "message": message},
+        )
         return failure("confirmation_forbidden", message)
     required_permission = _confirmation_permission(pending)
     if required_permission not in permissions_for_user(user):
-        await _mark_legacy_receipt(
+        receipt = await _mark_legacy_receipt(
             request,
             pending,
             user,
             "failed",
             error={"code": "forbidden_tool", "message": "当前账号无权执行该确认操作"},
         )
+        await _record_confirmation_audit(
+            request,
+            pending,
+            user,
+            action="confirm_write",
+            allowed=False,
+            result_status="forbidden",
+            confirmation_status="confirmed",
+            deny_reason="forbidden_tool",
+            error={"code": "forbidden_tool", "message": "当前账号无权执行该确认操作"},
+            receipt=receipt,
+        )
         return failure("forbidden_tool", "当前账号无权执行该确认操作。")
     if not get_tool_settings_store().is_enabled(pending.tool_name):
-        await _mark_legacy_receipt(
+        receipt = await _mark_legacy_receipt(
             request,
             pending,
             user,
             "failed",
             error={"code": "tool_disabled", "message": "工具已被管理员停用"},
+        )
+        await _record_confirmation_audit(
+            request,
+            pending,
+            user,
+            action="confirm_write",
+            allowed=False,
+            result_status="disabled",
+            confirmation_status="confirmed",
+            deny_reason="tool_disabled",
+            error={"code": "tool_disabled", "message": "工具已被管理员停用"},
+            receipt=receipt,
         )
         return failure("tool_disabled", "该工具已被管理员停用，请稍后再试。")
 
@@ -1598,12 +1789,40 @@ async def confirm(body: ConfirmRequest, request: Request) -> dict:
             request, pending, authorization, user, business, "approved"
         )
     except TimeoutError:
+        receipt = await request.app.state.receipt_store.find_by_idempotency_key(
+            pending.idempotency_key
+        )
+        await _record_confirmation_audit(
+            request,
+            pending,
+            user,
+            action="confirm_write",
+            allowed=True,
+            result_status="unknown",
+            confirmation_status="confirmed",
+            error={"code": "write_unknown", "message": "确认创建超时，结果未知"},
+            receipt=receipt,
+        )
         return failure(
             "write_unknown",
             "确认创建超时，结果未知。请到采购申请列表核对，不要重复提交。",
         )
     except Exception:
         logger.exception("LangGraph 确认恢复失败：trace_id=%s", pending.trace_id)
+        receipt = await request.app.state.receipt_store.find_by_idempotency_key(
+            pending.idempotency_key
+        )
+        await _record_confirmation_audit(
+            request,
+            pending,
+            user,
+            action="confirm_write",
+            allowed=True,
+            result_status="unknown",
+            confirmation_status="confirmed",
+            error={"code": "write_unknown", "message": "确认创建结果未知"},
+            receipt=receipt,
+        )
         return failure(
             "write_unknown",
             "确认创建结果未知，请到采购申请列表核对，不要重复提交。",
@@ -1655,8 +1874,41 @@ async def cancel(body: CancelRequest, request: Request) -> dict:
         body.token, authorization
     )
     if token_status == "forbidden":
+        _, pending_for_audit = await request.app.state.confirmations.inspect(
+            body.token, authorization
+        )
+        await _record_confirmation_audit(
+            request,
+            pending_for_audit,
+            await _optional_actor(request),
+            action="cancel_write",
+            allowed=False,
+            result_status="forbidden",
+            confirmation_status="declined",
+            deny_reason="confirmation_forbidden",
+            error={
+                "code": "confirmation_forbidden",
+                "message": "确认凭证与当前登录账号不匹配",
+            },
+            tool_name="write_confirmation",
+        )
         return failure("confirmation_forbidden", "确认凭证与当前登录账号不匹配。")
     if token_status == "expired" or pending is None:
+        _, pending_for_audit = await request.app.state.confirmations.inspect(
+            body.token, authorization
+        )
+        await _record_confirmation_audit(
+            request,
+            pending_for_audit,
+            await _optional_actor(request),
+            action="cancel_write",
+            allowed=False,
+            result_status="expired",
+            confirmation_status="expired",
+            deny_reason="confirmation_expired",
+            error={"code": "confirmation_expired", "message": "确认凭证不存在或已失效"},
+            tool_name="write_confirmation",
+        )
         return failure("confirmation_expired", "确认凭证不存在、已使用或已过期。")
     # 取消也要留下确认人审计；会话失效时仍允许取消，只是不记录姓名。
     user: dict[str, Any] = {}
@@ -1667,18 +1919,33 @@ async def cancel(body: CancelRequest, request: Request) -> dict:
         user = await business_for_user.session(authorization)
     except BusinessError:
         user = {}
+    resumed = False
     if pending.thread_id:
         business = BusinessAPI(
             request.app.state.http, request.app.state.settings.api_base_url
         )
         try:
-            await _resume_pending(request, pending, authorization, None, business, "cancelled")
+            await _resume_pending(request, pending, authorization, user, business, "cancelled")
+            resumed = True
         except Exception:
             # 取消不写业务表，图恢复失败也不能让用户继续持有已消费的 token。
             logger.warning("取消确认时恢复图失败：trace_id=%s", pending.trace_id, exc_info=True)
         # 取消后关闭本轮任务，避免一直停在等待确认状态。
         await close_thread_task(request.app.state.pool, pending.thread_id, "cancelled")
-    await _mark_legacy_receipt(request, pending, user, "cancelled")
+    receipt = await _mark_legacy_receipt(request, pending, user, "cancelled")
+    if not resumed:
+        await _record_confirmation_audit(
+            request,
+            pending,
+            user,
+            action="cancel_write",
+            allowed=False,
+            result_status="cancelled",
+            confirmation_status="cancelled",
+            deny_reason="cancelled_by_user",
+            error={"code": "cancelled_by_user", "message": "用户取消写入，未执行"},
+            receipt=receipt,
+        )
     return {"ok": True, "data": {"cancelled": True}, "error": None}
 
 
@@ -1712,6 +1979,7 @@ def _tool_catalog_item(spec: Any, enabled: bool) -> dict[str, Any]:
         "write_type": "read" if spec.read_only else "write",
         "confirm_required": spec.confirm_required,
         "required_permissions": sorted(spec.required_permissions),
+        "data_scope": spec.data_scope,
         "source_scope": spec.source_scope,
         "enabled": enabled,
         "governance": spec.governance(),
@@ -1730,6 +1998,86 @@ async def tool_catalog(request: Request) -> dict:
         for spec in sorted(registry.values(), key=lambda item: item.name)
     ]
     return {"items": items, "total": len(items)}
+
+
+@router.get("/audit-logs/options")
+async def tool_audit_options(request: Request) -> dict:
+    """管理员审计筛选项：部门、结果状态与全部已注册工具。"""
+    await _admin_user(request)
+    settings = request.app.state.settings
+    registry = build_registry(HANDLERS, settings.tool_timeout_seconds)
+    store: ToolAuditStore = getattr(request.app.state, "audit_store", None) or get_audit_store()
+    try:
+        options = await store.options()
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 审计数据库不可用") from error
+    return {
+        **options,
+        "tools": [
+            {"name": spec.name, "display": spec.display or spec.name}
+            for spec in sorted(registry.values(), key=lambda item: item.name)
+        ],
+    }
+
+
+@router.get("/audit-logs")
+async def tool_audit_logs(
+    request: Request,
+    user_id: str = Query(default="", max_length=64),
+    department: str = Query(default="", max_length=128),
+    tool_name: str = Query(default="", max_length=64),
+    result_status: str = Query(default="", max_length=64),
+    allowed: str = Query(default="", max_length=8),
+    read_write: str = Query(default="", max_length=16),
+    from_: datetime | None = Query(default=None, alias="from"),
+    to: datetime | None = Query(default=None),
+    page: int = Query(default=1, ge=1, le=10000),
+    page_size: int = Query(default=20, ge=1, le=100),
+) -> dict:
+    """管理员分页查询全量工具审计，支持时间、人员、部门、工具与结果筛选。"""
+    await _admin_user(request)
+    allowed_value: bool | None
+    if allowed in ("", "all"):
+        allowed_value = None
+    elif allowed in ("true", "1", "allowed"):
+        allowed_value = True
+    elif allowed in ("false", "0", "denied"):
+        allowed_value = False
+    else:
+        raise HTTPException(422, "allowed 只支持 true 或 false")
+    if read_write and read_write not in {"read", "write"}:
+        raise HTTPException(422, "read_write 只支持 read 或 write")
+    start, end = _normalized_time_range(from_, to, 30)
+    store: ToolAuditStore = getattr(request.app.state, "audit_store", None) or get_audit_store()
+    try:
+        return await store.list(
+            user_id=user_id.strip(),
+            department=department.strip(),
+            tool_name=tool_name.strip(),
+            result_status=result_status.strip(),
+            allowed=allowed_value,
+            read_write=read_write,
+            start=start,
+            end=end,
+            page=page,
+            page_size=page_size,
+        )
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 审计数据库不可用") from error
+
+
+@router.get("/audit-logs/{audit_id}")
+async def tool_audit_log_detail(audit_id: str, request: Request) -> dict:
+    """管理员查看单条审计详情，包括脱敏参数、结果、确认人与运行关联。"""
+    await _admin_user(request)
+    store: ToolAuditStore = getattr(request.app.state, "audit_store", None) or get_audit_store()
+    try:
+        item = await store.get(audit_id)
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 审计数据库不可用") from error
+    if item is None:
+        raise HTTPException(404, "审计记录不存在")
+    return {"item": item}
 
 
 @router.put("/tools/{name}")

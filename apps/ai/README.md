@@ -55,6 +55,8 @@ PostgreSQL（public 业务表 + ai.tool_traces + ai.confirmations
 
 权限矩阵位于 `app/tools/permissions.py`：`/api/ai/chat` 先用当前 `Authorization` 调 NestJS `/auth/session` 解析角色，优先把会话返回的 `permissions` 映射为 AI 工具权限，只把当前账号可用的工具声明发给模型；执行层再校验一次，模型虚构工具名也无法绕过。匿名访客仍可做知识库问答，但不会获得任何业务工具；登录校验失败时发送 `warning` 事件并按匿名处理。
 
+工具的数据范围由 `ToolSpec.data_scope` 声明（当前均为 `department`），随 `/api/ai/tools` 目录返回并在工具清单页展示。列表、详情、写入与审批的真实行级隔离由 NestJS 按当前用户 Bearer 与 `users.department` 执行，AI 服务不直连业务表；跨部门角色需 `data:all-departments`。全量工具调用审计写入 `ai.tool_audit_logs`，管理员可在 `/ai/audit` 查询，字段与保留策略见 [docs/access-control.md](../../docs/access-control.md)。
+
 采购申请模型没有供应商外键，`supplier_id` 只写入申请事由备忘，避免伪造不存在的关联。写入工具第一次执行只返回 `pending_confirmation` 和一次性 token；图在 `await_confirmation` 节点 `interrupt`，`POST /api/ai/confirm` 校验 token、账号归属与当前角色后恢复图，由 `apply_confirmation` 节点调用 NestJS 创建申请。`POST /api/ai/cancel` 消费 token 并以 `cancelled` 恢复图，不写业务表。
 
 审批写工具 `decide_purchase_request` 复用同一条确认链路：聊天阶段只生成通过/驳回草案，确认后由 `apply_confirmation` 调用 `/purchase-requests/{id}/approve|reject`。创建和审批确认都会写 `ai.tool_receipts`，记录确认人、角色、时间、参数摘要、三态结果与 `run_id`/`thread_id`；超时、5xx 或连接中断保持 `unknown`，管理员可在 `/ai/tools` 的确认回执页人工核对并留痕。读工具可配置一次超时重试与短时熔断，写工具不自动重试。n8n 时代的多轮写草稿接口默认下线（`AI_LEGACY_WRITE_DRAFTS_ENABLED=false`，返回 410），代码与 `ai.write_drafts` 仅保留兼容，不再作为网页写路径。完整治理策略、页面入口和局限见 [docs/tool-platform.md](../../docs/tool-platform.md)。
@@ -228,11 +230,14 @@ curl -X PUT http://localhost:8000/api/ai/preferences \
 | `POST /api/ai/chat` | `text/event-stream`，依次可能收到 `thread`、`run`、`node`、`sources`、`tool_call`、`tool_result`、`token`、`warning`、`error`、`done`、`message` 事件，最后 `data: [DONE]` |
 | `POST /api/ai/confirm` | `{ok, data: {request}, error}`；消费 token 后恢复图并创建申请 |
 | `POST /api/ai/cancel` | `{ok, data: {cancelled}, error}`；消费 token 并取消图中断，不写业务表 |
-| `GET /api/ai/tools` | 管理员工具目录：参数 schema、读写类型、权限、确认要求、超时/重试/熔断与启用状态 |
+| `GET /api/ai/tools` | 管理员工具目录：参数 schema、读写类型、权限、数据范围 `data_scope`、确认要求、超时/重试/熔断与启用状态 |
 | `PUT /api/ai/tools/{name}` | 管理员启用/停用工具；下一轮请求生效 |
 | `GET /api/ai/tool-receipts` | 管理员分页查询写操作确认回执，可按状态、工具、确认人和时间筛选 |
 | `GET /api/ai/tool-receipts/{id}` | 管理员查看回执参数、预览、三态结果、确认人与处置记录 |
 | `POST /api/ai/tool-receipts/{id}/resolve` | 对 `unknown` 回执人工处置：`{resolution: succeeded\|failed, note}` |
+| `GET /api/ai/audit-logs/options` | 管理员审计筛选项：部门、结果状态、操作人与全部已注册工具 |
+| `GET /api/ai/audit-logs` | 管理员分页查询全量工具审计，可按用户、部门、工具、结果、允许/拒绝、读写类型与时间筛选 |
+| `GET /api/ai/audit-logs/{audit_id}` | 管理员查看审计详情：脱敏参数/结果、错误、确认人、运行与回执关联 |
 | `GET /api/ai/traces` | 管理员会话可查 `{items: [...]}`，最近 20 条工具调用日志，可用 `limit` 调整到 1–100 |
 | `GET /api/ai/tasks` | 当前登录账号最近的任务 `{items: [...]}`，含线程、状态、停止原因和结果单号 |
 | `GET /api/ai/feedback/mine?thread_id=` | 当前登录用户自己的反馈 `{items: [...]}`，用于历史会话回显 |

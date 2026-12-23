@@ -10,6 +10,7 @@ from app.agent.state import GraphRuntime
 from app.config import Settings
 from app.services.business_api import BusinessAPI
 from app.services.confirmations import ConfirmationStore, PendingWrite
+from app.services.tool_audit import ToolAuditStore, get_audit_store
 from app.services.tool_receipts import ToolReceiptStore, get_receipt_store
 from app.tools.handlers import HANDLERS, ToolContext
 from app.tools.permissions import permissions_for_user
@@ -32,10 +33,12 @@ def build_graph_runtime(
     pending_write: PendingWrite | None = None,
     observer: Any = None,
     receipts: ToolReceiptStore | None = None,
+    audits: ToolAuditStore | None = None,
 ) -> GraphRuntime:
     """装配工具运行时；Authorization 只存在于本次运行内存中。"""
     # 有数据库时复用应用级回执仓库；无数据库的测试直接使用内存实现，避免复用已关闭连接池。
     receipt_store = receipts or (get_receipt_store() if pool is not None else ToolReceiptStore())
+    audit_store = audits or (get_audit_store() if pool is not None else ToolAuditStore())
     tool_runtime = ToolRuntime(
         build_registry(
             HANDLERS,
@@ -45,6 +48,7 @@ def build_graph_runtime(
         confirmations,
         pool,  # type: ignore[arg-type]
         receipts=receipt_store,
+        audits=audit_store,
     )
     # 权限由服务端会话推导；匿名访问得到空集，业务工具不会出现在模型上下文中。
     tool_context = ToolContext(
@@ -53,6 +57,7 @@ def build_graph_runtime(
         user_id=str((user or {}).get("id") or ""),
         role=str((user or {}).get("role") or ""),
         user_name=str((user or {}).get("displayName") or (user or {}).get("name") or ""),
+        department=str((user or {}).get("department") or ""),
         permissions=permissions_for_user(user),
         thread_id=thread_id,
     )
@@ -69,4 +74,5 @@ def build_graph_runtime(
         pending_write=pending_write,
         observer=observer,
         receipts=receipt_store,
+        audits=audit_store,
     )
