@@ -43,6 +43,10 @@ async def stream_agent(
     preferences: dict[str, Any] | None = None,
     history_summary: str = "",
     observer: Any = None,
+    source: str = "chat",
+    client: str = "",
+    receipts: Any = None,
+    audits: Any = None,
 ) -> AsyncIterator[AgentEvent]:
     """按配置运行图；未传检查点时使用进程内 MemorySaver 供测试与评估。"""
     deadline = deadline or time.monotonic() + settings.agent_timeout_seconds
@@ -60,6 +64,10 @@ async def stream_agent(
         deadline=deadline,
         thread_id=resolved_thread,
         observer=observer,
+        source=source,
+        client=client,
+        receipts=receipts,
+        audits=audits,
     )
     # 偏好属于本次请求的运行时附加信息，不写入检查点，也不进入工具权限判断。
     runtime.extras["preferences"] = preferences or {}

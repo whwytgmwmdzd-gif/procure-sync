@@ -46,6 +46,16 @@ class Settings(BaseSettings):
     mcp_max_sessions: int = Field(default=256, ge=1, le=4096)
     # MCP 额外允许的浏览器 Origin；为空时沿用 AI_CORS_ORIGINS，非浏览器客户端可不带 Origin。
     mcp_allowed_origins: str = ""
+    # A2A 互操作端点总开关；Agent Card 允许匿名读取，任务调用始终要求 Bearer 登录。
+    a2a_enabled: bool = True
+    # 对外 Agent Card 与 JSON-RPC 端点使用的基础地址；为空时按当前请求的协议和 Host 生成。
+    a2a_public_base_url: str = ""
+    # message/send 阻塞等待任务终态的上限；超时后返回当前工作状态而不是伪造成完成。
+    a2a_task_timeout_seconds: float = Field(default=90, gt=0, le=600)
+    # 单条 A2A 消息最多收录的字符数，避免外部客户端绕过前端限制提交超长文本。
+    a2a_max_message_chars: int = Field(default=8000, ge=1, le=30000)
+    # A2A 任务默认复用知识库检索；关闭后只走工具与通用对话。
+    a2a_use_knowledge_base: bool = True
     # 向量配置任一项填写后必须补齐，避免意外混用本地与远程向量。
     embedding_base_url: str = ""
     # 远程向量接口凭据不会输出到健康检查。

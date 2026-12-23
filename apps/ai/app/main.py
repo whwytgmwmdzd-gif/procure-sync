@@ -9,6 +9,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
+from app.a2a.bus import A2AEventBus
+from app.a2a.router import router as a2a_router
+from app.a2a.router import well_known_router
+from app.a2a.store import A2ATaskStore
 from app.config import get_settings
 from app.db.connection import create_checkpoint_pool, create_pool
 from app.mcp.sessions import McpSessionStore
@@ -48,6 +52,9 @@ async def lifespan(application: FastAPI):
     application.state.receipt_store = ToolReceiptStore(application.state.pool)
     application.state.audit_store = ToolAuditStore(application.state.pool)
     application.state.tool_settings = ToolSettingsStore(application.state.pool)
+    # A2A 任务跨请求可查，事件总线只负责当前进程内的 SSE 订阅。
+    application.state.a2a_store = A2ATaskStore(application.state.pool)
+    application.state.a2a_bus = A2AEventBus()
     configure_receipt_store(application.state.receipt_store)
     configure_audit_store(application.state.audit_store)
     configure_tool_settings(application.state.tool_settings)
@@ -99,3 +106,5 @@ app.add_middleware(
 )
 app.include_router(router)
 app.include_router(mcp_router)
+app.include_router(a2a_router)
+app.include_router(well_known_router)

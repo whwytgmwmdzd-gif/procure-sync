@@ -781,8 +781,63 @@ def initialize() -> None:
             CREATE INDEX IF NOT EXISTS approval_notifications_notified_idx
             ON ai.approval_notifications (notified_at DESC)
         """)
+        # A2A 任务保存跨请求可见的状态、消息与产物；JSONB 结构直接对应规范对象。
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ai.a2a_tasks (
+                id uuid PRIMARY KEY,
+                context_id uuid NOT NULL,
+                user_id text NOT NULL DEFAULT '',
+                user_name text NOT NULL DEFAULT '',
+                role text NOT NULL DEFAULT '',
+                department text NOT NULL DEFAULT '',
+                skill_id text NOT NULL DEFAULT '',
+                state text NOT NULL DEFAULT 'submitted' CHECK (
+                    state IN (
+                        'submitted', 'working', 'input-required', 'completed',
+                        'failed', 'canceled', 'rejected', 'auth-required', 'unknown'
+                    )
+                ),
+                status_message jsonb,
+                history jsonb NOT NULL DEFAULT '[]',
+                artifacts jsonb NOT NULL DEFAULT '[]',
+                metadata jsonb NOT NULL DEFAULT '{}',
+                error jsonb,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                finished_at timestamptz
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS a2a_tasks_user_created_idx
+            ON ai.a2a_tasks (user_id, created_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS a2a_tasks_context_created_idx
+            ON ai.a2a_tasks (context_id, created_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS a2a_tasks_state_updated_idx
+            ON ai.a2a_tasks (state, updated_at DESC)
+        """)
+        # 状态与产物事件独立留痕，支持重新订阅时按发生顺序回放，而不仅是看最终快照。
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ai.a2a_task_events (
+                id uuid PRIMARY KEY,
+                task_id uuid NOT NULL REFERENCES ai.a2a_tasks(id) ON DELETE CASCADE,
+                seq bigserial NOT NULL,
+                event_kind text NOT NULL CHECK (
+                    event_kind IN ('status-update', 'artifact-update')
+                ),
+                payload jsonb NOT NULL DEFAULT '{}',
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS a2a_task_events_task_seq_idx
+            ON ai.a2a_task_events (task_id, seq)
+        """)
     print(
-        f"AI schema 初始化成功：20 张业务表，embedding=vector({dim})；"
+        f"AI schema 初始化成功：22 张业务表，embedding=vector({dim})；"
         "LangGraph 检查点表在服务启动时创建"
     )
 
