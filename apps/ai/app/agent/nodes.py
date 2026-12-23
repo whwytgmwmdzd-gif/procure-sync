@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import time
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -75,6 +76,67 @@ HANDOFF_REASON_LABELS = {
 def _runtime(config: RunnableConfig) -> GraphRuntime:
     """从运行时配置取回不参与检查点序列化的依赖。"""
     return config["configurable"]["runtime"]
+
+
+def _optional_int(value: Any) -> int | None:
+    """把供应商 usage 字段转为非负整数，缺失或非法值保持为空。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _record_model_span(
+    runtime: GraphRuntime,
+    *,
+    model_name: str,
+    call_index: int,
+    started_at: datetime,
+    started: float,
+    first_token_at: float | None,
+    collected: dict[str, Any],
+    status: str = "ok",
+    error: dict[str, Any] | None = None,
+    tool_call_count: int = 0,
+) -> None:
+    """写入模型 span；采集异常只记日志，不能影响模型回答主流程。"""
+    observer = getattr(runtime, "observer", None)
+    if observer is None:
+        return
+    try:
+        usage = collected.get("usage") if isinstance(collected.get("usage"), dict) else {}
+        input_tokens = _optional_int(usage.get("prompt_tokens") or usage.get("input_tokens"))
+        output_tokens = _optional_int(
+            usage.get("completion_tokens") or usage.get("output_tokens")
+        )
+        total_tokens = _optional_int(usage.get("total_tokens"))
+        if total_tokens is None and (input_tokens is not None or output_tokens is not None):
+            total_tokens = (input_tokens or 0) + (output_tokens or 0)
+        ttft_ms = (
+            max(0, int((first_token_at - started) * 1000))
+            if first_token_at is not None
+            else None
+        )
+        observer.record_model(
+            started_at=started_at,
+            ended_at=datetime.now(UTC),
+            model_name=model_name,
+            status=status,
+            ttft_ms=ttft_ms,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=total_tokens,
+            error=error,
+            attributes={
+                "call_index": call_index,
+                "provider": runtime.settings.llm_provider,
+                "tool_call_count": tool_call_count,
+            },
+        )
+    except Exception:
+        logger.warning("模型观测采集失败：model=%s", model_name, exc_info=True)
 
 
 def _last_user_query(messages: list[ChatMessage]) -> str:
@@ -557,7 +619,11 @@ async def _model_decide(
         }
     if time.monotonic() >= runtime.deadline:
         emit(writer, "token", {"content": timeout_notice})
-        return {"final_text": timeout_notice, "answer_streamed": True}
+        return {
+            "final_text": timeout_notice,
+            "answer_streamed": True,
+            "stop_reason": "timeout",
+        }
     if runtime.http is None:
         emit(
             writer,
@@ -568,7 +634,11 @@ async def _model_decide(
                 "owner": "upstream",
             },
         )
-        return {"fatal_error": True, "answer_streamed": True}
+        return {
+            "fatal_error": True,
+            "answer_streamed": True,
+            "stop_reason": "llm_unavailable",
+        }
 
     # 只向模型公开当前角色可用的工具，避免它尝试越权调用后再失败。
     tool_schemas = [
@@ -578,6 +648,10 @@ async def _model_decide(
     ]
     chat_messages = list(state.get("chat_messages") or [])
     collected: dict[str, Any] = {"content": "", "tool_calls": {}, "usage": None}
+    started_at = datetime.now(UTC)
+    started = time.perf_counter()
+    first_token_at: float | None = None
+    call_index = int(state.get("model_calls") or 0) + 1
     try:
         remaining = max(runtime.deadline - time.monotonic(), 0.1)
         async with asyncio.timeout(remaining):
@@ -590,21 +664,63 @@ async def _model_decide(
                 runtime.deadline,
                 collected,
             ):
+                if name == "token" and first_token_at is None and payload.get("content"):
+                    first_token_at = time.perf_counter()
                 emit(writer, name, payload)
     except (TimeoutError, httpx.TimeoutException):
+        _record_model_span(
+            runtime,
+            model_name=runtime.settings.llm_model,
+            call_index=call_index,
+            started_at=started_at,
+            started=started,
+            first_token_at=first_token_at,
+            collected=collected,
+            status="timeout",
+            error={"code": "timeout", "message": "模型调用超过本轮可用时间"},
+        )
         emit(writer, "token", {"content": timeout_notice})
-        return {"final_text": timeout_notice, "answer_streamed": True}
+        return {
+            "final_text": timeout_notice,
+            "answer_streamed": True,
+            "stop_reason": "timeout",
+        }
     except AgentUpstreamError as error:
+        _record_model_span(
+            runtime,
+            model_name=runtime.settings.llm_model,
+            call_index=call_index,
+            started_at=started_at,
+            started=started,
+            first_token_at=first_token_at,
+            collected=collected,
+            status="error",
+            error={"code": error.code, "message": error.message},
+        )
         emit(
             writer,
             "error",
             {"code": error.code, "message": error.message, "owner": "upstream"},
         )
-        return {"fatal_error": True, "answer_streamed": True}
+        return {
+            "fatal_error": True,
+            "answer_streamed": True,
+            "stop_reason": error.code,
+        }
 
     calls = _collect_tool_calls(collected["tool_calls"])
     content = str(collected["content"])
     usage = (collected["usage"] or {}).get("total_tokens")
+    _record_model_span(
+        runtime,
+        model_name=runtime.settings.llm_model,
+        call_index=call_index,
+        started_at=started_at,
+        started=started,
+        first_token_at=first_token_at,
+        collected=collected,
+        tool_call_count=len(calls),
+    )
     if calls:
         chat_messages.append(
             {

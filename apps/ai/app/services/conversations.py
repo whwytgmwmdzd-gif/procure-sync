@@ -108,19 +108,19 @@ class ConversationStore:
         role: str,
         content: str,
         meta: dict[str, Any] | None = None,
-    ) -> bool:
-        """追加一条会话消息，并在连续重试时避免重复保存同一条用户问题。"""
+    ) -> str:
+        """追加会话消息并返回消息 UUID；连续重试时复用已保存的同条用户问题。"""
         if role not in {"system", "user", "assistant", "tool"}:
             raise ValueError("不支持的会话消息角色")
         try:
             session_uuid = UUID(conversation_id)
         except (TypeError, ValueError):
-            return False
+            return ""
 
         async with self.pool.connection() as connection:
             cursor = await connection.execute(
                 """
-                SELECT role, content
+                SELECT id, role, content
                 FROM ai.messages
                 WHERE session_id = %s
                 ORDER BY created_at DESC, id DESC
@@ -131,7 +131,7 @@ class ConversationStore:
             latest = await cursor.fetchone()
             if role == "user" and latest and latest["role"] == "user":
                 if str(latest["content"]) == content:
-                    return True
+                    return str(latest["id"])
 
             cursor = await connection.execute(
                 """
@@ -152,12 +152,12 @@ class ConversationStore:
             )
             inserted = await cursor.fetchone()
             if not inserted:
-                return False
+                return ""
             await connection.execute(
                 "UPDATE ai.sessions SET updated_at = now() WHERE id = %s",
                 (session_uuid,),
             )
-        return True
+        return str(inserted["id"])
 
     async def list_for_user(
         self,

@@ -1,6 +1,7 @@
 """知识库检索结果筛选与聊天提示词组装。"""
 
 import logging
+import time
 from typing import Any
 
 import httpx
@@ -41,6 +42,7 @@ async def retrieve_sources(
     http: httpx.AsyncClient | None = None,
     history: list[ChatMessage] | None = None,
     access: AccessContext | None = None,
+    timings: dict[str, int] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """返回用于提示词的片段和可展示给前端的来源摘要。
 
@@ -49,13 +51,21 @@ async def retrieve_sources(
     """
     variants = [query]
     if settings is not None and settings.query_rewrite_enabled and query:
+        started = time.perf_counter()
         rewrite = await rewrite_query(query, history, settings, http)
+        if timings is not None:
+            # 改写可能回退原问题，但耗时仍反映本轮增强阶段的真实成本。
+            timings["rewrite"] = int((time.perf_counter() - started) * 1000)
         if rewrite.queries:
             variants = rewrite.queries
     reranker = create_reranker(settings, http)
     # 精排需要更多候选时扩大召回窗口；未启用精排时完全保持原有 top_k 召回。
     recall_k = max(top_k, settings.rerank_candidates) if reranker and settings else top_k
+    started = time.perf_counter()
     results = await _search_variants(pool, provider, variants, recall_k, access)
+    if timings is not None:
+        # 多检索式召回包含向量与词法两路，统一记为检索通道耗时。
+        timings["search"] = int((time.perf_counter() - started) * 1000)
     hits = results[0] if len(results) == 1 else merge_ranked_lists(results, recall_k)
     selected: list[dict[str, Any]] = []
     used_chars = 0
@@ -68,6 +78,7 @@ async def retrieve_sources(
         candidates.append(hit)
     # 阈值过滤后再精排，保持原有“低相似度片段不进入提示词”的语义。
     if reranker and candidates:
+        started = time.perf_counter()
         ranked, fallback_reason = await rerank_hits(
             reranker,
             query,
@@ -75,6 +86,9 @@ async def retrieve_sources(
             top_k,
             settings.rerank_timeout_seconds if settings else 6,
         )
+        if timings is not None:
+            # 精排超时与回退都计入耗时，便于观测增强阶段的真实尾延迟。
+            timings["rerank"] = int((time.perf_counter() - started) * 1000)
         if fallback_reason:
             logger.info("本轮检索使用 RRF 顺序：%s", fallback_reason)
     else:

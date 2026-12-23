@@ -42,6 +42,7 @@ async def stream_agent(
     run_id: str | None = None,
     preferences: dict[str, Any] | None = None,
     history_summary: str = "",
+    observer: Any = None,
 ) -> AsyncIterator[AgentEvent]:
     """按配置运行图；未传检查点时使用进程内 MemorySaver 供测试与评估。"""
     deadline = deadline or time.monotonic() + settings.agent_timeout_seconds
@@ -58,6 +59,7 @@ async def stream_agent(
         business=business,
         deadline=deadline,
         thread_id=resolved_thread,
+        observer=observer,
     )
     # 偏好属于本次请求的运行时附加信息，不写入检查点，也不进入工具权限判断。
     runtime.extras["preferences"] = preferences or {}
@@ -86,6 +88,16 @@ async def stream_agent(
                 yield item
     except TimeoutError:
         yield event("token", content=timeout_notice)
+        # 观测与任务收尾需要明确停止原因，避免外层把超时误判为正常完成。
+        yield event(
+            "done",
+            {
+                "stop_reason": "timeout",
+                "tool_calls_used": 0,
+                "model_calls": 0,
+                "step_count": 0,
+            },
+        )
     except Exception:
         # 未预期异常只向客户端暴露稳定错误码，详细堆栈留在服务端日志。
         logger.exception("Agent 图执行失败：thread_id=%s", resolved_thread)

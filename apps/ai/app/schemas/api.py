@@ -120,6 +120,86 @@ class CancelRequest(BaseModel):
     )
 
 
+class FeedbackRequest(BaseModel):
+    """用户对一条助手消息的反馈；同一消息重复提交时覆盖原评分与原因。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    message_id: str = Field(
+        min_length=1,
+        max_length=160,
+        description="助手消息标识；新消息由服务端返回，历史消息使用数据库 UUID",
+    )
+    thread_id: str = Field(
+        default="",
+        max_length=160,
+        description="所属会话线程；可关联到具体运行与历史会话",
+    )
+    run_id: UUID | None = Field(
+        default=None,
+        description="助手回答对应的运行 ID；只能关联当前登录用户自己的运行",
+    )
+    rating: Literal[-1, 1] = Field(
+        description="评价方向：1 为点赞，-1 为点踩",
+    )
+    reasons: list[
+        Literal["irrelevant", "wrong_answer", "inaccurate_citation", "incomplete", "other"]
+    ] = Field(
+        default_factory=list,
+        max_length=5,
+        description="点踩原因编码：答非所问、答案错误、引用不准、信息不全或其他",
+    )
+    comment: str = Field(
+        default="",
+        max_length=1000,
+        description="可选文字说明；点赞时可为空",
+    )
+
+
+class BadCaseRequest(BaseModel):
+    """管理员把运行标记为 Bad Case 时提交的候选信息。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: UUID = Field(description="要标记的 AI 运行 ID")
+    target: Literal["agent", "rag"] = Field(
+        default="agent",
+        description=(
+            "候选导出的评测集目标：agent 生成 cases.yaml 风格，"
+            "rag 生成 rag_queries.yaml 风格"
+        ),
+    )
+    note: str = Field(
+        default="",
+        max_length=2000,
+        description="管理员排查备注，导出 YAML 时保留在 note 字段",
+    )
+    reference_answer: str = Field(
+        default="",
+        max_length=5000,
+        description="RAG 候选的参考答案，后续人工核对后再纳入正式评测集",
+    )
+    expected_tools: list[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Agent 候选期望工具序列，留空待人工补充",
+    )
+    expect: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Agent 候选期望结果，例如 final_contains 或 confirmation",
+    )
+    category: str = Field(
+        default="single_turn",
+        max_length=64,
+        description="RAG 候选类别，默认 single_turn",
+    )
+    gold: list[dict[str, Any]] = Field(
+        default_factory=list,
+        max_length=20,
+        description="RAG 候选 gold 文档与短语标注，留空待人工补充",
+    )
+
+
 class SupplierDraftItem(BaseModel):
     """多轮供应商收集中的一家供应商；只提交本轮新增或修改的字段。"""
 

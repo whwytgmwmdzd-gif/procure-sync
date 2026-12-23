@@ -91,5 +91,7 @@ class GraphRuntime:
     thread_id: str
     # 仅 /confirm 恢复图时存在，包含已消费 token 对应的写入载荷。
     pending_write: PendingWrite | None = None
+    # 单次运行观测采集器；只存在本次调用内存，不写入检查点。
+    observer: Any = None
     # 供测试或扩展节点读取的附加信息，不参与序列化。
     extras: dict[str, Any] = field(default_factory=dict)

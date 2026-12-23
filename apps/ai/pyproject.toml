@@ -16,12 +16,13 @@ dependencies = [
   "psycopg[binary,pool]>=3.2,<4",
   "python-multipart>=0.0.20,<1",
   "pypdf>=5.1,<7",
+  "pyyaml>=6,<7",
   "langgraph>=0.6,<1",
   "langgraph-checkpoint-postgres>=2,<3",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10", "ruff>=0.9,<1", "pyyaml>=6,<7"]
+dev = ["pytest>=8,<10", "ruff>=0.9,<1"]
 # 本地 CrossEncoder 精排是可选项，不安装时 HTTP 精排与 RRF 回退仍可用
 rerank = ["onnxruntime>=1.20,<2", "transformers>=4.44,<6", "numpy>=1.26,<3"]
 

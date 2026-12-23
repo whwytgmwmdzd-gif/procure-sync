@@ -48,12 +48,13 @@ async def record_trace(
             await connection.execute(
                 """
                 INSERT INTO ai.tool_traces
-                    (id, trace_id, tool_name, arguments, status, duration_ms,
+                    (id, run_id, trace_id, tool_name, arguments, status, duration_ms,
                      token_usage, error, result_ref, source_scope, observed_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     uuid4(),
+                    trace_id,
                     trace_id,
                     tool_name,
                     Jsonb(summarize_arguments(arguments)),
@@ -77,7 +78,8 @@ async def recent_traces(pool: AsyncConnectionPool, limit: int = 20) -> list[dict
     async with pool.connection() as connection:
         cursor = await connection.execute(
             """
-            SELECT id, trace_id, tool_name, arguments, status, duration_ms,
+            SELECT id, COALESCE(run_id, trace_id) AS run_id, trace_id, tool_name,
+                   arguments, status, duration_ms,
                    token_usage, error, result_ref, source_scope, observed_at, created_at
             FROM ai.tool_traces
             ORDER BY created_at DESC
@@ -89,6 +91,7 @@ async def recent_traces(pool: AsyncConnectionPool, limit: int = 20) -> list[dict
     return [
         {
             "id": str(row["id"]),
+            "run_id": str(row["run_id"]) if row["run_id"] else "",
             "trace_id": row["trace_id"],
             "tool_name": row["tool_name"],
             "arguments": row["arguments"],

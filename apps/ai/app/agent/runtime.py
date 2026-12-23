@@ -28,6 +28,7 @@ def build_graph_runtime(
     deadline: float | None = None,
     thread_id: str = "",
     pending_write: PendingWrite | None = None,
+    observer: Any = None,
 ) -> GraphRuntime:
     """装配工具运行时；Authorization 只存在于本次运行内存中。"""
     tool_runtime = ToolRuntime(
@@ -55,4 +56,5 @@ def build_graph_runtime(
         deadline=deadline or time.monotonic() + settings.agent_timeout_seconds,
         thread_id=thread_id,
         pending_write=pending_write,
+        observer=observer,
     )

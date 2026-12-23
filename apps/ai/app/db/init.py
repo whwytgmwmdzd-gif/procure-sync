@@ -410,6 +410,21 @@ def initialize() -> None:
             ALTER TABLE ai.tool_traces
             ADD COLUMN IF NOT EXISTS observed_at timestamptz
         """)
+        # 运行标识与既有 trace_id 保持一致；旧记录回填后可按运行聚合工具耗时。
+        connection.execute("""
+            ALTER TABLE ai.tool_traces
+            ADD COLUMN IF NOT EXISTS run_id uuid
+        """)
+        connection.execute("""
+            UPDATE ai.tool_traces
+            SET run_id = trace_id
+            WHERE run_id IS NULL
+        """)
+        # 保留可空以兼容滚动升级期间旧代码仍按 trace_id 写入的情况。
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS tool_traces_run_idx
+            ON ai.tool_traces (run_id, created_at)
+        """)
         # 确认凭证只存令牌摘要，多实例通过同一张表原子消费，避免进程内状态漂移。
         connection.execute("""
             CREATE TABLE IF NOT EXISTS ai.confirmations (
@@ -499,6 +514,114 @@ def initialize() -> None:
             CREATE INDEX IF NOT EXISTS tasks_thread_created_idx
             ON ai.tasks (thread_id, created_at DESC)
         """)
+        # 单次运行统一承载模型、节点与检索时间线；工具调用仍关联 ai.tool_traces。
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ai.runs (
+                id uuid PRIMARY KEY,
+                user_id text NOT NULL DEFAULT '',
+                thread_id text NOT NULL DEFAULT '',
+                conversation_id uuid REFERENCES ai.sessions(id) ON DELETE SET NULL,
+                title text NOT NULL DEFAULT '',
+                status text NOT NULL DEFAULT 'running',
+                stop_reason text NOT NULL DEFAULT '',
+                error jsonb,
+                metadata jsonb NOT NULL DEFAULT '{}',
+                duration_ms integer NOT NULL DEFAULT 0,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                finished_at timestamptz
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS runs_created_idx
+            ON ai.runs (created_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS runs_status_created_idx
+            ON ai.runs (status, created_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS runs_thread_created_idx
+            ON ai.runs (thread_id, created_at DESC)
+        """)
+        # 模型 span 记录提示词版本与 TTFT；节点和检索 span 复用同一时间线结构。
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ai.spans (
+                id uuid PRIMARY KEY,
+                run_id uuid NOT NULL REFERENCES ai.runs(id) ON DELETE CASCADE,
+                span_kind text NOT NULL,
+                name text NOT NULL,
+                status text NOT NULL DEFAULT 'ok',
+                started_at timestamptz NOT NULL DEFAULT now(),
+                ended_at timestamptz NOT NULL DEFAULT now(),
+                duration_ms integer NOT NULL DEFAULT 0,
+                ttft_ms integer,
+                input_tokens integer,
+                output_tokens integer,
+                total_tokens integer,
+                model_name text NOT NULL DEFAULT '',
+                prompt_version text NOT NULL DEFAULT '',
+                attributes jsonb NOT NULL DEFAULT '{}',
+                error jsonb,
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS spans_run_started_idx
+            ON ai.spans (run_id, started_at)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS spans_kind_name_started_idx
+            ON ai.spans (span_kind, name, started_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS spans_started_idx
+            ON ai.spans (started_at DESC)
+        """)
+        # 每个用户对每条助手消息仅保留一条反馈，修改时覆盖原因和评论。
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ai.feedback (
+                id uuid PRIMARY KEY,
+                user_id text NOT NULL,
+                run_id uuid REFERENCES ai.runs(id) ON DELETE SET NULL,
+                thread_id text NOT NULL DEFAULT '',
+                message_id text NOT NULL,
+                rating smallint NOT NULL CHECK (rating IN (-1, 1)),
+                reasons text[] NOT NULL DEFAULT '{}',
+                comment text NOT NULL DEFAULT '',
+                created_at timestamptz NOT NULL DEFAULT now(),
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                UNIQUE (user_id, message_id)
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS feedback_run_updated_idx
+            ON ai.feedback (run_id, updated_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS feedback_updated_idx
+            ON ai.feedback (updated_at DESC)
+        """)
+        # Bad Case 候选独立于正式评测文件，导出后再人工补全并合入基准集。
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ai.bad_cases (
+                id uuid PRIMARY KEY,
+                run_id uuid NOT NULL REFERENCES ai.runs(id) ON DELETE CASCADE,
+                feedback_id uuid REFERENCES ai.feedback(id) ON DELETE SET NULL,
+                target text NOT NULL DEFAULT 'agent' CHECK (target IN ('agent', 'rag')),
+                status text NOT NULL DEFAULT 'candidate',
+                note text NOT NULL DEFAULT '',
+                candidate jsonb NOT NULL DEFAULT '{}',
+                created_by text NOT NULL DEFAULT '',
+                created_at timestamptz NOT NULL DEFAULT now(),
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                UNIQUE (run_id, target)
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS bad_cases_created_idx
+            ON ai.bad_cases (created_at DESC)
+        """)
         # 显式偏好只保存白名单设置，不把模型推断出的业务事实写入长期记忆。
         connection.execute("""
             CREATE TABLE IF NOT EXISTS ai.user_preferences (
@@ -526,7 +649,7 @@ def initialize() -> None:
             ON ai.approval_notifications (notified_at DESC)
         """)
     print(
-        f"AI schema 初始化成功：13 张业务表，embedding=vector({dim})；"
+        f"AI schema 初始化成功：17 张业务表，embedding=vector({dim})；"
         "LangGraph 检查点表在服务启动时创建"
     )
 
