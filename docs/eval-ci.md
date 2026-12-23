@@ -55,6 +55,16 @@ $env:AI_LLM_MODEL="gpt-4o-mini"
 - 改写结果默认复用 `tests/eval/rewrite_cache.json`，只有 `--refresh-rewrites` 才重新调用模型。
 - 检索阈值默认比较 `--metric-mode`（默认 `baseline`）；真实回归可改为 `rewrite` 或 `full`。
 
+## Bad Case 候选回流
+
+管理员可在 AI 运行观测页（`/ai/observability`）标记失败或点踩运行，并下载与现有
+`tests/eval/cases.yaml`（Agent，顶层 `cases`）或 `tests/eval/rag_queries.yaml`（RAG，顶层 `queries`）
+风格一致的候选 YAML。候选保存在 `ai.bad_cases`，附 `source_run_id`、`feedback_reasons` 与 `note`
+便于回查原始运行；接口和页面**不会**自动改写正式 20 / 80 条基准集，也不会自动进入 CI。
+纳入正式评测集前需人工核对并补齐 `expected_tools` / `expect`（Agent）或 `gold` / `reference_answer`
+（RAG），再以独立提交合入，合入后由现有评测与 CI 阈值验证。数据模型、指标口径和导出流程见
+[docs/observability.md](observability.md)。
+
 ## 汇总报告
 
 统一入口默认写入：

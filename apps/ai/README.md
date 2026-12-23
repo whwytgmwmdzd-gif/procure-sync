@@ -33,6 +33,8 @@ PostgreSQL（public 业务表 + ai.tool_traces + ai.confirmations
 
 图、状态字段、检查点表和中断恢复流程见 [docs/langgraph-agent.md](../../docs/langgraph-agent.md)。没有配置 `AI_LLM_API_KEY` 时自动切换到确定性 mock 决策节点：按关键词匹配固定工具序列，仍会真实调用 NestJS 接口并生成待确认草案，保证无 Key 也能演示和测试。
 
+每轮对话的运行 ID、LangGraph 节点 span、模型 span（TTFT/token）、检索耗时、工具 trace、用户反馈与 Bad Case 候选统一沉淀在 `ai` schema，管理端入口为 `/ai/observability`。采集点、指标口径、迁移步骤与回流水线见 [docs/observability.md](../../docs/observability.md)。
+
 ## 工具清单
 
 所有参数使用 Pydantic 模型生成 JSON Schema，返回值统一为 `{"ok": true/false, "data": ..., "error": {"code","message"}}`；错误信息为模型可读中文，例如「物料『钢材』不存在，可选：抗磨液压油、深沟球轴承」。
@@ -219,11 +221,19 @@ curl -X PUT http://localhost:8000/api/ai/preferences \
 | 接口 | 成功返回 |
 | --- | --- |
 | `GET /api/ai/health` | `{status, llm_configured, db_ok, checkpoint_ok, version}`；数据库或检查点未初始化时 `degraded` |
-| `POST /api/ai/chat` | `text/event-stream`，依次可能收到 `thread`、`node`、`sources`、`tool_call`、`tool_result`、`token`、`warning`、`error` 事件，最后 `data: [DONE]` |
+| `POST /api/ai/chat` | `text/event-stream`，依次可能收到 `thread`、`run`、`node`、`sources`、`tool_call`、`tool_result`、`token`、`warning`、`error`、`done`、`message` 事件，最后 `data: [DONE]` |
 | `POST /api/ai/confirm` | `{ok, data: {request}, error}`；消费 token 后恢复图并创建申请 |
 | `POST /api/ai/cancel` | `{ok, data: {cancelled}, error}`；消费 token 并取消图中断，不写业务表 |
 | `GET /api/ai/traces` | 管理员会话可查 `{items: [...]}`，最近 20 条工具调用日志，可用 `limit` 调整到 1–100 |
 | `GET /api/ai/tasks` | 当前登录账号最近的任务 `{items: [...]}`，含线程、状态、停止原因和结果单号 |
+| `GET /api/ai/feedback/mine?thread_id=` | 当前登录用户自己的反馈 `{items: [...]}`，用于历史会话回显 |
+| `POST /api/ai/feedback` | 当前登录用户对助手消息新增或修改反馈；点踩必须选择原因，重复提交按 `(user_id, message_id)` 覆盖 |
+| `DELETE /api/ai/feedback?message_id=` | 撤销当前用户对指定消息的反馈，`{deleted}` |
+| `GET /api/ai/observability/summary` | 管理员查询时间范围内运行、模型 token/TTFT、节点/检索/工具耗时、反馈与 Bad Case 汇总 |
+| `GET /api/ai/observability/runs` | 管理员分页查询运行列表，支持日期、状态与 `stop_reason` 筛选 |
+| `GET /api/ai/observability/runs/{run_id}` | 管理员查看单次运行详情、时间线、错误、反馈与 Bad Case |
+| `GET/POST /api/ai/observability/bad-cases` | 管理员查询或标记 Bad Case 候选；`DELETE /bad-cases/{case_id}` 移除标记 |
+| `GET /api/ai/observability/bad-cases/export.yaml` | 管理员下载与 `cases.yaml` / `rag_queries.yaml` 风格一致的候选 YAML，不修改现有基准集 |
 | `GET /api/ai/preferences` | `{items: {response_style, use_markdown}}` |
 | `PUT /api/ai/preferences` | 合并白名单偏好并返回完整设置；空字符串删除对应项 |
 | `POST /api/ai/notifications/approvals/filter` | 内部桥接接口，`{new_ids: [...]}`；返回尚未发送过通知的审批单号 |
@@ -292,6 +302,8 @@ data: {"message": "知识库检索失败，本轮仅使用通用对话。"}
 - 写入工具只生成草案，返回 `pending_confirmation` 与一次性 token；图在 `await_confirmation` 节点中断，`POST /api/ai/confirm` 原子消费 token、重新校验角色并恢复图，由 `apply_confirmation` 调用 NestJS 创建申请；`POST /api/ai/cancel` 不写业务表。
 - 确认写入带 `idempotencyKey`；超时、5xx 或网络中断时返回 `write_unknown` 并提示到业务列表核对，不能当作失败盲目重试。
 - 每次工具调用写入 `ai.tool_traces`，包含 `trace_id`、工具名、参数摘要、耗时、状态和模型返回的 `token_usage`；`GET /api/ai/traces` 默认返回最近 20 条。
+- 工具调用同时写入 `run_id` 关联 `ai.runs`；LangGraph 节点、模型调用（模型名、提示词版本、TTFT、token）与检索改写/召回/精排耗时写入 `ai.spans`，采集或落库失败不阻断聊天。
+- 用户点赞/点踩写入 `ai.feedback`，管理员可将运行标记为 `ai.bad_cases` 候选并导出评测 YAML；正式 20/80 条基准集不被自动修改。
 - `ai.tasks` 把一轮对话的消息、工具回执和最终单号串在同一任务下；`ai.user_preferences` 只保存显式白名单偏好。
 - 同一条助手消息产生多个工具调用时，整次模型 usage 记在首个调用上，其余调用为 `null`，避免重复计数。
 
@@ -351,7 +363,11 @@ NestJS 已经封装了登录会话、角色权限、单据状态机、金额计�
 | `ai.document_events` | 生命周期动作、状态流转、操作人与详情 JSON | 主键、文档+时间倒序索引 |
 | `ai.sessions` | UUID `id`、`user_id`、`title`、JSONB `meta`、`created_at` / `updated_at` | 主键、用户+更新时间索引 |
 | `ai.messages` | UUID `id` / `session_id`、`role`、`content`、JSONB `meta`、`created_at` | 主键、会话+时间索引 |
-| `ai.tool_traces` | UUID `id`、`trace_id`、`tool_name`、JSONB `arguments`、`status`、`duration_ms`、`token_usage`、JSONB `error`、`result_ref`、`source_scope`、`observed_at`、`created_at` | 主键、创建时间倒序索引 |
+| `ai.tool_traces` | UUID `id`、可空 `run_id`、`trace_id`、`tool_name`、JSONB `arguments`、`status`、`duration_ms`、`token_usage`、JSONB `error`、`result_ref`、`source_scope`、`observed_at`、`created_at`；旧记录回填 `run_id = trace_id` | 主键、创建时间倒序索引、`run_id + created_at` 索引 |
+| `ai.runs` | UUID `id`（与任务/工具 trace 一致）、`user_id`、`thread_id`、`conversation_id`、`title`、`status`、`stop_reason`、JSONB `error` / `metadata`、`duration_ms`、时间戳 | 主键、创建时间倒序、状态+创建时间、线程+创建时间索引 |
+| `ai.spans` | UUID `id` / `run_id`、`span_kind`（`node` / `model` / `retrieval`）、`name`、`status`、起止时间、`duration_ms`、`ttft_ms`、输入/输出/总 token、`model_name`、`prompt_version`、JSONB `attributes` / `error` | 主键、运行+开始时间、类型+名称+开始时间、开始时间索引 |
+| `ai.feedback` | `user_id`、`run_id`、`thread_id`、`message_id`、`rating`（`-1` / `1`）、`reasons`、`comment`、时间戳 | 主键、`(user_id, message_id)` 唯一、运行+更新时间、更新时间索引 |
+| `ai.bad_cases` | `run_id`、`feedback_id`、`target`（`agent` / `rag`）、`status`、`note`、JSONB `candidate`、`created_by`、时间戳 | 主键、`(run_id, target)` 唯一、创建时间索引 |
 | `ai.confirmations` | `token_hash` 主键、`tool_name`、`trace_id`、`authorization_hash`、JSONB `payload` / `preview`、`thread_id`、`idempotency_key`、`expires_at`、`created_at` | 主键、过期时间索引 |
 | `ai.write_drafts` | UUID `id`、会话、用户、操作、状态、JSONB `payload` / `missing_fields` / `result` / `error`、`expires_at` | 活动草稿唯一索引、过期时间索引 |
 | `ai.tasks` | UUID `id`、`thread_id`、`user_id`、`title`、`status`、`stop_reason`、`result_ref`、`prompt_version`、时间戳 | 主键、用户/线程索引 |
