@@ -104,10 +104,14 @@ def classify_run_outcome(
     stop_reason: str,
     *,
     pending_confirmation: bool = False,
+    handoff_pending: bool = False,
     error: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
     """把图停止原因映射为运行终态与可筛选的 stop_reason。"""
     normalized = str(stop_reason or "").strip()
+    # 转人工在检查点中断，等待期间既不算完成也不算失败。
+    if handoff_pending and normalized in {"", "completed", "handoff_pending"}:
+        return "waiting_handoff", "handoff_pending"
     if pending_confirmation and not normalized:
         return "waiting_confirmation", "confirmation_pending"
     if error and normalized in {"", "completed", "confirmed"}:
@@ -268,6 +272,9 @@ def aggregate_metrics(
             "stopped": len(stopped),
             "waiting_confirmation": sum(
                 1 for run in runs if str(run.get("status")) == "waiting_confirmation"
+            ),
+            "waiting_handoff": sum(
+                1 for run in runs if str(run.get("status")) == "waiting_handoff"
             ),
             "running": sum(1 for run in runs if str(run.get("status")) == "running"),
             "success_rate": success_rate,

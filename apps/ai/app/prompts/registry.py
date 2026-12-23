@@ -39,7 +39,7 @@ SYSTEM_PROMPT_SPEC = PromptSpec(
 
 TOOL_PROMPT_SPEC = PromptSpec(
     id="procure.assistant.tools",
-    version="1.1",
+    version="1.2",
     text=(
         "你可以调用采购业务工具获取实时数据或生成待确认草案。"
         "制度、流程、权限、资质解释类问题优先依据知识库片段回答；"
@@ -50,6 +50,9 @@ TOOL_PROMPT_SPEC = PromptSpec(
         "必须在回答中提醒用户点击确认卡片后才会真正创建。"
         "工具返回 ok=false 时，把 error.message 如实转述给用户，不要编造成功结果；"
         "缺少物料、数量或单号时先向用户追问，不要连续重复调用同一工具。"
+        "用户明确要求记住偏好或供应商事实时调用 remember_user_memory；"
+        "用户要求转人工、投诉，或工具与知识库都无法继续处理时调用 request_human_handoff，"
+        "调用后本轮会挂起等待人工处理，不要假装人工已经回复。"
     ),
 )
 

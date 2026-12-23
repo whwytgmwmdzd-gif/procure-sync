@@ -531,7 +531,8 @@ async def _dispatch(
         tools = [
             tool_descriptor(spec)
             for spec in registry.values()
-            if spec.enabled and spec.allowed(permissions)
+            if spec.enabled
+            and spec.allowed(permissions, authenticated=bool(user))
         ]
         return result_payload(request_id, {"tools": tools})
     if method == "tools/call":

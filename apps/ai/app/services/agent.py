@@ -19,6 +19,8 @@ from app.agent.runtime import build_graph_runtime
 from app.config import Settings
 from app.schemas.api import ChatMessage
 from app.services.confirmations import ConfirmationStore
+from app.services.handoffs import HandoffStore
+from app.services.memories import MemoryStore
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,13 @@ async def stream_agent(
     client: str = "",
     receipts: Any = None,
     audits: Any = None,
+    memories: list[dict[str, Any]] | None = None,
+    memory_used: bool = False,
+    memory_enabled: bool = True,
+    memory_store: MemoryStore | None = None,
+    memory_provider: Any = None,
+    handoffs: HandoffStore | None = None,
+    conversation_id: str = "",
 ) -> AsyncIterator[AgentEvent]:
     """按配置运行图；未传检查点时使用进程内 MemorySaver 供测试与评估。"""
     deadline = deadline or time.monotonic() + settings.agent_timeout_seconds
@@ -68,11 +77,23 @@ async def stream_agent(
         client=client,
         receipts=receipts,
         audits=audits,
+        memories=memory_store,
+        memory_provider=memory_provider,
+        memory_enabled=memory_enabled,
+        handoffs=handoffs,
     )
+    # 工具上下文需要本轮运行号，记忆和转人工记录据此溯源；该值不额外写入检查点。
+    runtime.tool_context.run_id = resolved_run_id
     # 偏好属于本次请求的运行时附加信息，不写入检查点，也不进入工具权限判断。
     runtime.extras["preferences"] = preferences or {}
     # 较早轮次摘要由路由层压缩，只注入本轮提示词，不进入检查点。
     runtime.extras["history_summary"] = history_summary
+    # 长期记忆由路由层按当前用户预取，节点只负责注入提示词，避免节点内二次查库。
+    runtime.extras["memories"] = memories or []
+    runtime.extras["memory_used"] = bool(memory_used)
+    runtime.extras["memory_enabled"] = bool(memory_enabled)
+    # 转人工记录需要绑定会话 UUID，便于人工回复后写回同一段历史。
+    runtime.extras["conversation_id"] = conversation_id
     graph = build_agent_graph(checkpointer or MemorySaver(), settings)
     config = graph_config(resolved_thread, runtime)
     initial: dict[str, Any] = {

@@ -40,6 +40,8 @@ MATERIAL_BEFORE_PATTERN = re.compile(
     r"([\u4e00-\u9fa5A-Za-z0-9]{2,12}?)(?:的)?(?:库存|结存|还有多少|还剩|剩余)"
 )
 QUANTITY_PATTERN = re.compile(r"(?:数量|需要|申请)\s*([0-9]+(?:\.[0-9]+)?)")
+# 用户明确要求人工介入时无需再走模型决策，直接创建排队记录并挂起。
+EXPLICIT_HANDOFF_PATTERN = re.compile(r"(转人工|人工客服|找人工|人工处理|投诉)")
 
 # 过滤口语中没有信息量的候选词，避免把“查一下”当成物料名。
 MATERIAL_STOPWORDS = {
@@ -224,6 +226,18 @@ def handoff_reasons(preview: dict[str, Any], threshold: float) -> list[str]:
             reasons.append("large_quantity")
             break
     return reasons
+
+
+def _explicit_handoff_reason(query: str) -> str:
+    """识别用户主动转人工或投诉；否定说法不触发，避免误挂起普通咨询。"""
+    text = str(query or "").strip()
+    match = EXPLICIT_HANDOFF_PATTERN.search(text)
+    if not match:
+        return ""
+    prefix = text[max(0, match.start() - 6) : match.start()]
+    if re.search(r"(不用|不要|无需|别|暂不)", prefix):
+        return ""
+    return "complaint" if "投诉" in match.group(0) else "user_request"
 
 
 def needs_handoff(preview: dict[str, Any], threshold: float) -> bool:
@@ -566,13 +580,16 @@ async def prepare(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         ChatMessage.model_validate(row) for row in (state.get("input_messages") or [])
     ]
     query = _last_user_query(input_messages)
+    memories = runtime.extras.get("memories") or []
     chat_messages = build_messages(
         input_messages,
         state.get("hits") or [],
         tool_enabled=True,
         preferences=runtime.extras.get("preferences") or {},
         history_summary=str(runtime.extras.get("history_summary") or ""),
+        memories=memories,
     )
+    explicit_handoff = _explicit_handoff_reason(query)
     update: AgentState = {
         "run_id": state.get("run_id") or str(uuid4()),
         "user_id": runtime.tool_context.user_id,
@@ -596,6 +613,15 @@ async def prepare(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         "fatal_error": False,
         "last_tool": None,
         "stop_reason": "",
+        "memories": memories,
+        "memory_used": bool(runtime.extras.get("memory_used")),
+        "handoff_requested": bool(explicit_handoff),
+        "handoff_reason": explicit_handoff,
+        "handoff_summary": query if explicit_handoff else "",
+        "handoff_id": "",
+        "handoff_status": "",
+        "handoff_reply": "",
+        "handoff_assigned_name": "",
     }
     node_event(writer, "prepare", "end")
     return update
@@ -680,7 +706,11 @@ async def _model_decide(
     tool_schemas = [
         openai_schema(spec)
         for spec in runtime.tool_runtime.registry.values()
-        if spec.enabled and spec.allowed(runtime.tool_context.permissions)
+        if spec.enabled
+        and spec.allowed(
+            runtime.tool_context.permissions,
+            authenticated=bool(runtime.tool_context.user_id),
+        )
     ]
     chat_messages = list(state.get("chat_messages") or [])
     collected: dict[str, Any] = {"content": "", "tool_calls": {}, "usage": None}
@@ -799,6 +829,9 @@ async def execute_tools(state: AgentState, config: RunnableConfig) -> dict[str, 
     pending_confirmation: dict[str, Any] | None = None
     limit_reached = False
     stop_reason = str(state.get("stop_reason") or "")
+    handoff_requested = False
+    handoff_reason = ""
+    handoff_summary = ""
     limit_text = ""
     limit_notice = (
         f"已达到本轮工具调用上限（{runtime.settings.agent_max_tool_calls} 次），"
@@ -912,6 +945,17 @@ async def execute_tools(state: AgentState, config: RunnableConfig) -> dict[str, 
             "status": execution.status,
         }
         pending_usage = None
+        if name == "request_human_handoff" and execution.result.get("ok"):
+            data = execution.result.get("data") or {}
+            handoff_requested = True
+            handoff_reason = str(data.get("reason") or "unresolved")
+            handoff_summary = str(data.get("summary") or "").strip()
+            emit(
+                writer,
+                "token",
+                {"content": "已记录你的诉求，正在转接人工处理，请稍候。"},
+            )
+            break
         if execution.confirmation:
             pending_confirmation = {
                 "tool_name": name,
@@ -957,6 +1001,9 @@ async def execute_tools(state: AgentState, config: RunnableConfig) -> dict[str, 
         "pending_confirmation": pending_confirmation,
         "limit_reached": limit_reached,
         "stop_reason": stop_reason or ("tool_limit" if limit_reached else "completed"),
+        "handoff_requested": handoff_requested,
+        "handoff_reason": handoff_reason,
+        "handoff_summary": handoff_summary,
     }
     if limit_reached:
         update["answer_streamed"] = True
@@ -974,6 +1021,139 @@ async def await_confirmation(state: AgentState, config: RunnableConfig) -> dict[
         decision = {"decision": "cancelled"}
     node_event(writer, "await_confirmation", "end")
     return {"confirmation_decision": str(decision.get("decision") or "cancelled")}
+
+
+async def create_handoff(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+    """创建转人工记录并发出明确事件；后续节点负责 interrupt 挂起。"""
+    writer = get_stream_writer()
+    node_event(writer, "create_handoff", "start")
+    runtime = _runtime(config)
+    store = runtime.handoffs
+    if store is None:
+        content = "转人工服务暂时不可用，请稍后再试。"
+        emit(writer, "warning", {"message": content})
+        node_event(writer, "create_handoff", "end")
+        return {
+            "handoff_requested": False,
+            "final_text": content,
+            "answer_streamed": True,
+            "stop_reason": "handoff_failed",
+        }
+    query = str(state.get("query") or "").strip()
+    summary = str(state.get("handoff_summary") or query).strip()
+    if not summary:
+        summary = "用户请求人工处理当前会话。"
+    summary = summary[: runtime.settings.handoff_summary_max_chars]
+    last_tool = state.get("last_tool") or {}
+    context = {
+        "query": query[:500],
+        "hits": len(state.get("hits") or []),
+        "tool_calls_used": int(state.get("tool_calls_used") or 0),
+        "last_tool": {
+            "name": str(last_tool.get("name") or ""),
+            "status": str(last_tool.get("status") or ""),
+            "ok": bool(last_tool.get("ok")),
+        },
+    }
+    try:
+        item = await store.create(
+            handoff_id=state.get("handoff_id") or str(uuid4()),
+            thread_id=runtime.thread_id,
+            run_id=str(state.get("run_id") or ""),
+            conversation_id=str(runtime.extras.get("conversation_id") or ""),
+            user_id=runtime.tool_context.user_id,
+            user_name=runtime.tool_context.user_name,
+            user_role=runtime.tool_context.role,
+            department=runtime.tool_context.department or "未分配部门",
+            reason=str(state.get("handoff_reason") or "unresolved"),
+            summary=summary,
+            context=context,
+        )
+    except Exception:
+        logger.exception("创建转人工记录失败：thread_id=%s", runtime.thread_id)
+        content = "转人工记录创建失败，请稍后重试或联系管理员。"
+        emit(writer, "warning", {"message": content})
+        node_event(writer, "create_handoff", "end")
+        return {
+            "handoff_requested": False,
+            "final_text": content,
+            "answer_streamed": True,
+            "stop_reason": "handoff_failed",
+        }
+    emit(
+        writer,
+        "handoff",
+        {
+            "id": item["id"],
+            "status": item["status"],
+            "status_label": item["status_label"],
+            "reason": item["reason"],
+            "reason_label": item["reason_label"],
+            "summary": item["summary"],
+            "department": item["department"],
+            "created_at": item["created_at"].isoformat()
+            if isinstance(item["created_at"], datetime)
+            else str(item["created_at"]),
+        },
+    )
+    content = "已转人工处理，当前会话会保留上下文；人工回复后可在转人工记录中查看。"
+    emit(writer, "token", {"content": content})
+    node_event(writer, "create_handoff", "end")
+    return {
+        "handoff_id": item["id"],
+        "handoff_status": item["status"],
+        "final_text": content,
+        "answer_streamed": True,
+        "stop_reason": "handoff_pending",
+    }
+
+
+async def await_handoff(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+    """用 LangGraph interrupt 挂起当前运行，保留检查点等待人工回复。"""
+    writer = get_stream_writer()
+    node_event(writer, "await_handoff", "start")
+    decision = interrupt(
+        {
+            "handoff": {
+                "id": state.get("handoff_id") or "",
+                "status": "waiting_human",
+                "summary": state.get("handoff_summary") or "",
+            }
+        }
+    )
+    if not isinstance(decision, dict):
+        decision = {}
+    reply = str(decision.get("reply") or "").strip()
+    assigned_name = str(decision.get("assigned_name") or "人工客服").strip()
+    node_event(writer, "await_handoff", "end")
+    return {
+        "handoff_reply": reply,
+        "handoff_assigned_name": assigned_name,
+        "handoff_status": "resumed",
+    }
+
+
+async def apply_handoff(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+    """恢复后把人工回复写入记录，并直接作为本轮最终回答。"""
+    writer = get_stream_writer()
+    node_event(writer, "apply_handoff", "start")
+    runtime = _runtime(config)
+    reply = str(state.get("handoff_reply") or "").strip()
+    assigned_name = str(state.get("handoff_assigned_name") or "人工客服").strip()
+    handoff_id = str(state.get("handoff_id") or "")
+    if handoff_id and runtime.handoffs is not None:
+        try:
+            await runtime.handoffs.close(handoff_id, reply=reply)
+        except Exception:
+            logger.warning("关闭转人工记录失败：id=%s", handoff_id, exc_info=True)
+    content = f"{assigned_name}回复：{reply}" if reply else "人工客服已处理本次会话。"
+    node_event(writer, "apply_handoff", "end")
+    return {
+        "handoff_status": "closed",
+        "final_text": content,
+        "answer_streamed": False,
+        "stop_reason": "handoff_resumed",
+    }
 
 
 async def _execute_pending_write(runtime: GraphRuntime, pending: PendingWrite) -> dict[str, Any]:

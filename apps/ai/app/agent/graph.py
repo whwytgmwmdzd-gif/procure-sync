@@ -15,7 +15,10 @@ from langgraph.types import Command
 from app.agent.events import AgentEvent
 from app.agent.nodes import (
     apply_confirmation,
+    apply_handoff,
     await_confirmation,
+    await_handoff,
+    create_handoff,
     decide,
     execute_tools,
     finalize,
@@ -74,13 +77,25 @@ def _after_decide(state: AgentState) -> str:
     return "tools" if state.get("pending_tool_calls") else "finalize"
 
 
+def _after_prepare(state: AgentState) -> str:
+    """用户明确要求转人工时跳过模型决策，先落地记录再挂起。"""
+    return "create_handoff" if state.get("handoff_requested") else "decide"
+
+
 def _after_tools(state: AgentState) -> str:
     """写入草案需要人工确认；达到上限则结束，其余情况回到模型。"""
+    if state.get("handoff_requested"):
+        return "create_handoff"
     if state.get("pending_confirmation"):
         return "await_confirmation"
     if state.get("limit_reached"):
         return "finalize"
     return "decide"
+
+
+def _after_create_handoff(state: AgentState) -> str:
+    """记录创建成功才进入 interrupt；创建失败直接收尾并给出提示。"""
+    return "await_handoff" if state.get("handoff_id") else "finalize"
 
 
 def build_agent_graph(
@@ -100,16 +115,28 @@ def build_agent_graph(
         "apply_confirmation",
         _observed_node("apply_confirmation", apply_confirmation),
     )
+    workflow.add_node("create_handoff", _observed_node("create_handoff", create_handoff))
+    workflow.add_node("await_handoff", _observed_node("await_handoff", await_handoff))
+    workflow.add_node("apply_handoff", _observed_node("apply_handoff", apply_handoff))
     workflow.add_node("finalize", _observed_node("finalize", finalize))
 
     workflow.add_edge(START, "prepare")
-    workflow.add_edge("prepare", "decide")
+    workflow.add_conditional_edges(
+        "prepare", _after_prepare, ["decide", "create_handoff"]
+    )
     workflow.add_conditional_edges("decide", _after_decide, ["tools", "finalize"])
     workflow.add_conditional_edges(
-        "tools", _after_tools, ["await_confirmation", "finalize", "decide"]
+        "tools",
+        _after_tools,
+        ["await_confirmation", "create_handoff", "finalize", "decide"],
     )
     workflow.add_edge("await_confirmation", "apply_confirmation")
     workflow.add_edge("apply_confirmation", "finalize")
+    workflow.add_conditional_edges(
+        "create_handoff", _after_create_handoff, ["await_handoff", "finalize"]
+    )
+    workflow.add_edge("await_handoff", "apply_handoff")
+    workflow.add_edge("apply_handoff", "finalize")
     workflow.add_edge("finalize", END)
     return workflow.compile(
         checkpointer=checkpointer,

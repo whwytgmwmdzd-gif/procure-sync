@@ -8,9 +8,11 @@ from app.services.business_api import BusinessAPI, BusinessError
 from app.tools.models import (
     DecideRequest,
     DraftRequest,
+    HumanHandoffRequest,
     InventoryMovementQuery,
     InventoryQuery,
     InvoiceQuery,
+    MemoryRememberRequest,
     OrderStatusQuery,
     PaymentQuery,
     PendingApprovalQuery,
@@ -85,10 +87,18 @@ class ToolContext:
     permissions: frozenset[str] = frozenset()
     # 当前 LangGraph 会话线程，确认凭证用它恢复暂停的图。
     thread_id: str = ""
+    # 本轮运行标识，长期记忆与转人工记录据此溯源。
+    run_id: str = ""
     # 工具调用来源：chat 表示网页助手，mcp 表示 MCP 客户端；审计据此区分入口。
     source: str = "chat"
     # MCP 客户端名称与版本摘要，仅用于审计展示，不参与权限判断。
     client: str = ""
+    # 用户长期记忆仓储；工具写入时仍按当前 user_id 强隔离。
+    memories: Any = None
+    # 与知识库共用的向量提供方，保证记忆向量空间和维度一致。
+    memory_provider: Any = None
+    # 用户是否开启长期记忆；关闭后工具拒绝自动写入。
+    memory_enabled: bool = True
 
 
 def success(data: Any) -> dict[str, Any]:
@@ -718,6 +728,54 @@ async def decide_purchase_request(
     return success({"draft": preview, "_write_payload": payload})
 
 
+async def remember_user_memory(
+    args: MemoryRememberRequest, context: ToolContext
+) -> dict[str, Any]:
+    """仅当用户明确要求记住时写入长期记忆，关闭开关或匿名访问一律拒绝。"""
+    if not context.user_id:
+        return failure("unauthorized", "请先登录后再保存长期记忆。")
+    if not context.memory_enabled or context.memories is None or context.memory_provider is None:
+        return failure("memory_disabled", "长期记忆当前不可用或已被关闭。")
+    try:
+        item = await context.memories.create(
+            context.user_id,
+            kind=args.kind,
+            content=args.content,
+            provider=context.memory_provider,
+            source="agent",
+            thread_id=context.thread_id,
+            run_id=context.run_id,
+            automatic=True,
+        )
+    except PermissionError:
+        return failure("memory_disabled", "长期记忆已关闭，本次内容没有保存。")
+    except ValueError as error:
+        return failure("invalid_memory", str(error), owner="user")
+    return success(
+        {
+            "id": item["id"],
+            "kind": item["kind"],
+            "kind_label": item["kind_label"],
+            "content": item["content"],
+        }
+    )
+
+
+async def request_human_handoff(
+    args: HumanHandoffRequest, context: ToolContext
+) -> dict[str, Any]:
+    """把转人工请求交给图节点创建记录并中断；工具本身不写业务表。"""
+    if not context.user_id:
+        return failure("unauthorized", "请先登录后再申请转人工。")
+    return success(
+        {
+            "requested": True,
+            "reason": args.reason,
+            "summary": args.summary,
+        }
+    )
+
+
 # 注册表装配所需的处理器映射，键必须与工具名一致。
 HANDLERS = {
     "get_inventory": get_inventory,
@@ -731,4 +789,6 @@ HANDLERS = {
     "list_pending_approvals": list_pending_approvals,
     "create_purchase_request_draft": create_purchase_request_draft,
     "decide_purchase_request": decide_purchase_request,
+    "remember_user_memory": remember_user_memory,
+    "request_human_handoff": request_human_handoff,
 }

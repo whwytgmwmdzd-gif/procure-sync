@@ -24,6 +24,9 @@ from app.services.agent import stream_agent
 from app.services.business_api import BusinessError
 from app.services.confirmations import ConfirmationStore
 from app.services.conversations import ConversationStore
+from app.services.embedding import HashEmbedding
+from app.services.handoffs import HandoffStore
+from app.services.memories import MemoryStore
 from app.services.write_drafts import SupplierDraftStore
 
 # 默认单元测试不依赖开发者机器上的数据库和运行服务。
@@ -498,5 +501,109 @@ def test_conversation_store_persists_lists_and_isolates_users():
     with psycopg.connect(settings.database_dsn) as connection:
         connection.execute(
             "DELETE FROM ai.sessions WHERE user_id IN (%s, %s)",
+            (owner, other),
+        )
+
+
+def test_memory_and_handoff_stores_persist_and_isolate_users():
+    """真实数据库验证记忆去重、检索隔离与转人工状态流转，结束后清理临时数据。"""
+    initialize()
+    initialize()
+    settings = get_settings()
+    owner = f"memory-owner-{uuid4()}"
+    other = f"memory-other-{uuid4()}"
+    thread_id = f"thread-{uuid4()}"
+
+    async def exercise():
+        """写入一条记忆和一条转人工记录，逐项验证隔离、开关与恢复状态。"""
+        pool = create_pool()
+        async with pool:
+            provider = HashEmbedding(settings.embedding_dim)
+            store = MemoryStore(
+                pool,
+                max_content_chars=settings.memory_max_content_chars,
+                max_items=20,
+            )
+            item = await store.create(
+                owner,
+                kind="preference",
+                content="优先走加急审批",
+                provider=provider,
+            )
+            duplicate = await store.create(
+                owner,
+                kind="preference",
+                content="优先走加急审批",
+                provider=provider,
+            )
+            assert duplicate["id"] == item["id"]
+            hits = await store.search(
+                owner, "加急审批", provider, top_k=3, min_similarity=-1
+            )
+            assert any(hit["id"] == item["id"] for hit in hits)
+            assert await store.search(
+                other, "加急审批", provider, top_k=3, min_similarity=-1
+            ) == []
+            assert await store.list(other) == []
+            assert await store.delete(other, item["id"]) is False
+            await store.set_enabled(owner, False)
+            assert await store.search(
+                owner, "加急审批", provider, top_k=3, min_similarity=-1
+            ) == []
+
+            handoffs = HandoffStore(pool)
+            handoff = await handoffs.create(
+                handoff_id=str(uuid4()),
+                thread_id=thread_id,
+                run_id=str(uuid4()),
+                conversation_id="",
+                user_id=owner,
+                user_name="测试用户",
+                user_role="user",
+                department="采购部",
+                reason="user_request",
+                summary="需要人工确认账期",
+            )
+            fetched = await handoffs.get(handoff["id"])
+            assert fetched is not None
+            assert fetched["status"] == "waiting_human"
+            assert len(await handoffs.list_for_user(owner)) == 1
+            assert await handoffs.list_for_user(other) == []
+            claimed = await handoffs.claim(
+                handoff["id"],
+                assigned_id="admin-1",
+                assigned_name="客服",
+                reply="已确认账期",
+            )
+            assert claimed is not None
+            assert claimed["status"] == "resumed"
+            assert await handoffs.claim(
+                handoff["id"],
+                assigned_id="admin-2",
+                assigned_name="客服2",
+                reply="重复领取",
+            ) is None
+            closed = await handoffs.close(handoff["id"], reply="已确认账期")
+            assert closed is not None
+            assert closed["status"] == "closed"
+            assert any(
+                item["id"] == handoff["id"]
+                for item in await handoffs.list_queue(department="采购部")
+            )
+
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        runner.run(exercise())
+
+    with psycopg.connect(settings.database_dsn) as connection:
+        connection.execute(
+            "DELETE FROM ai.user_memories WHERE user_id IN (%s, %s)",
+            (owner, other),
+        )
+        connection.execute(
+            "DELETE FROM ai.memory_settings WHERE user_id IN (%s, %s)",
+            (owner, other),
+        )
+        connection.execute(
+            "DELETE FROM ai.handoffs WHERE user_id IN (%s, %s)",
             (owner, other),
         )

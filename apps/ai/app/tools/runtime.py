@@ -124,7 +124,7 @@ class ToolRuntime:
             )
 
         # 模型可能虚构未公开的工具名，执行前必须按当前用户权限再过一次。
-        if not spec.allowed(context.permissions):
+        if not spec.allowed(context.permissions, authenticated=bool(context.user_id)):
             message = f"当前账号无权使用『{spec.display or name}』，请登录具备权限的账号后重试。"
             execution = ToolExecution(name, failure("forbidden_tool", message), "forbidden", 0)
             return await self._finish(

@@ -212,3 +212,35 @@ class DecideRequest(BaseModel):
         max_length=500,
         description="审批意见；驳回时必须填写具体原因",
     )
+
+
+class MemoryRememberRequest(BaseModel):
+    """用户明确要求记住的长期偏好或事实，不用于模型自行推断。"""
+
+    kind: str = Field(
+        description=(
+            "记忆类型：preference 偏好、supplier_fact 供应商事实、"
+            "profile 画像、topic 常问主题"
+        ),
+        pattern="^(preference|supplier_fact|profile|topic)$",
+    )
+    content: str = Field(
+        min_length=2,
+        max_length=500,
+        description="要长期记住的简洁事实；不得包含密钥、密码或个人敏感信息",
+    )
+
+
+class HumanHandoffRequest(BaseModel):
+    """Agent 判断无法继续处理时申请转人工。"""
+
+    reason: str = Field(
+        default="unresolved",
+        description="转人工原因：user_request/complaint/unresolved/tool_issue/other",
+        pattern="^(user_request|complaint|unresolved|tool_issue|other)$",
+    )
+    summary: str = Field(
+        min_length=2,
+        max_length=1000,
+        description="给人工客服的上下文摘要，说明已尝试什么、还缺什么",
+    )

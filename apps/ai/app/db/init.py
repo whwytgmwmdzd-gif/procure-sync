@@ -836,8 +836,110 @@ def initialize() -> None:
             CREATE INDEX IF NOT EXISTS a2a_task_events_task_seq_idx
             ON ai.a2a_task_events (task_id, seq)
         """)
+        # 长期记忆按用户强隔离；正文与向量复用现有 embedding 维度，关闭开关不删除历史。
+        connection.execute(f"""
+            CREATE TABLE IF NOT EXISTS ai.user_memories (
+                id uuid PRIMARY KEY,
+                user_id text NOT NULL,
+                kind text NOT NULL CHECK (
+                    kind IN ('preference', 'supplier_fact', 'profile', 'topic')
+                ),
+                content text NOT NULL,
+                content_hash text NOT NULL,
+                embedding public.vector({dim}) NOT NULL,
+                embedding_provider text NOT NULL DEFAULT '',
+                source text NOT NULL DEFAULT 'manual',
+                enabled boolean NOT NULL DEFAULT true,
+                thread_id text NOT NULL DEFAULT '',
+                run_id text NOT NULL DEFAULT '',
+                created_at timestamptz NOT NULL DEFAULT now(),
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                UNIQUE (user_id, kind, content_hash)
+            )
+        """)
+        # 旧库补列；历史记忆可能没有向量身份，检索时按提供方过滤而不会跨空间混用。
+        connection.execute("""
+            ALTER TABLE ai.user_memories
+            ADD COLUMN IF NOT EXISTS embedding_provider text NOT NULL DEFAULT ''
+        """)
+        memory_type = connection.execute("""
+            SELECT format_type(atttypid, atttypmod) FROM pg_attribute
+            WHERE attrelid = 'ai.user_memories'::regclass AND attname = 'embedding'
+        """).fetchone()[0]
+        if memory_type != f"vector({dim})":
+            raise RuntimeError(
+                f"已有长期记忆向量类型为 {memory_type}，与配置 {dim} 不符；"
+                "请显式迁移并重嵌入记忆"
+            )
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS user_memories_user_updated_idx
+            ON ai.user_memories (user_id, updated_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS user_memories_user_kind_idx
+            ON ai.user_memories (user_id, kind, updated_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS user_memories_embedding_cosine_idx
+            ON ai.user_memories USING hnsw (embedding public.vector_cosine_ops)
+        """)
+        # 开关单独存表；没有记录默认开启，关闭后不注入也不自动写入。
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ai.memory_settings (
+                user_id text PRIMARY KEY,
+                enabled boolean NOT NULL DEFAULT true,
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )
+        """)
+        # 转人工只保存可读摘要与处理轨迹，完整业务上下文仍在 LangGraph 检查点。
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ai.handoffs (
+                id uuid PRIMARY KEY,
+                thread_id text NOT NULL,
+                run_id text NOT NULL DEFAULT '',
+                conversation_id uuid REFERENCES ai.sessions(id) ON DELETE SET NULL,
+                user_id text NOT NULL,
+                user_name text NOT NULL DEFAULT '',
+                user_role text NOT NULL DEFAULT '',
+                department text NOT NULL DEFAULT '',
+                reason text NOT NULL DEFAULT 'other' CHECK (
+                    reason IN (
+                        'user_request', 'complaint', 'unresolved', 'tool_issue', 'other'
+                    )
+                ),
+                summary text NOT NULL DEFAULT '',
+                status text NOT NULL DEFAULT 'waiting_human' CHECK (
+                    status IN ('waiting_human', 'resumed', 'closed')
+                ),
+                assigned_id text NOT NULL DEFAULT '',
+                assigned_name text NOT NULL DEFAULT '',
+                reply text NOT NULL DEFAULT '',
+                context jsonb NOT NULL DEFAULT '{}',
+                created_at timestamptz NOT NULL DEFAULT now(),
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                resumed_at timestamptz,
+                closed_at timestamptz
+            )
+        """)
+        connection.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS handoffs_waiting_thread_idx
+            ON ai.handoffs (thread_id)
+            WHERE status = 'waiting_human'
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS handoffs_status_created_idx
+            ON ai.handoffs (status, created_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS handoffs_user_created_idx
+            ON ai.handoffs (user_id, created_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS handoffs_department_status_idx
+            ON ai.handoffs (department, status, created_at DESC)
+        """)
     print(
-        f"AI schema 初始化成功：22 张业务表，embedding=vector({dim})；"
+        f"AI schema 初始化成功：25 张业务表，embedding=vector({dim})；"
         "LangGraph 检查点表在服务启动时创建"
     )
 

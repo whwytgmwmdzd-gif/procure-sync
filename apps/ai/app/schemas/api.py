@@ -80,6 +80,52 @@ class PreferenceUpdate(BaseModel):
     )
 
 
+class MemoryCreate(BaseModel):
+    """用户手动新增一条长期记忆。"""
+
+    kind: Literal["preference", "supplier_fact", "profile", "topic"] = Field(
+        description="记忆类型：偏好、供应商事实、画像或常问主题"
+    )
+    content: str = Field(
+        min_length=2,
+        max_length=500,
+        description="要记住的简洁事实，不允许密钥或个人敏感信息",
+    )
+
+
+class MemoryUpdate(BaseModel):
+    """编辑记忆；只传需要变化的字段。"""
+
+    kind: Literal["preference", "supplier_fact", "profile", "topic"] | None = Field(
+        default=None,
+        description="新的记忆类型，null 表示不修改",
+    )
+    content: str | None = Field(
+        default=None,
+        min_length=2,
+        max_length=500,
+        description="新的记忆正文，变化时会重新生成向量",
+    )
+
+
+class MemorySettingsUpdate(BaseModel):
+    """用户级长期记忆开关。"""
+
+    enabled: bool = Field(
+        description="false 时停止检索注入与 Agent 自动写入，已有记忆保留"
+    )
+
+
+class HandoffReplyRequest(BaseModel):
+    """人工客服提交回复并恢复暂停的图。"""
+
+    reply: str = Field(
+        min_length=1,
+        max_length=3000,
+        description="给用户的最终人工回复，会写入会话历史和转人工记录",
+    )
+
+
 class ApprovalNotificationRequest(BaseModel):
     """n8n 通知工作流提交的待审批单号集合，供 AI 服务做持久化去重。"""
 

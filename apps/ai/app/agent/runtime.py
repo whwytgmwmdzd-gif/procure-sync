@@ -10,6 +10,9 @@ from app.agent.state import GraphRuntime
 from app.config import Settings
 from app.services.business_api import BusinessAPI
 from app.services.confirmations import ConfirmationStore, PendingWrite
+from app.services.embedding import HashEmbedding, create_embedding
+from app.services.handoffs import HandoffStore
+from app.services.memories import MemoryStore
 from app.services.tool_audit import ToolAuditStore, get_audit_store
 from app.services.tool_receipts import ToolReceiptStore, get_receipt_store
 from app.tools.handlers import HANDLERS, ToolContext
@@ -34,6 +37,10 @@ def build_graph_runtime(
     observer: Any = None,
     receipts: ToolReceiptStore | None = None,
     audits: ToolAuditStore | None = None,
+    memories: MemoryStore | None = None,
+    memory_provider: Any = None,
+    memory_enabled: bool = True,
+    handoffs: HandoffStore | None = None,
     source: str = "chat",
     client: str = "",
 ) -> GraphRuntime:
@@ -53,6 +60,21 @@ def build_graph_runtime(
         audits=audit_store,
     )
     # 权限由服务端会话推导；匿名访问得到空集，业务工具不会出现在模型上下文中。
+    resolved_memories = memories or MemoryStore(
+        pool,
+        max_content_chars=settings.memory_max_content_chars,
+        max_items=settings.memory_max_items,
+    )
+    if memory_provider is None:
+        try:
+            memory_provider = (
+                create_embedding(settings, http)
+                if http is not None
+                else HashEmbedding(settings.embedding_dim)
+            )
+        except ValueError:
+            # 向量配置残缺时工具仍可启动，但记忆写入会明确失败而不是静默降级。
+            memory_provider = None
     tool_context = ToolContext(
         business or BusinessAPI(http, settings.api_base_url),  # type: ignore[arg-type]
         authorization,
@@ -64,6 +86,9 @@ def build_graph_runtime(
         thread_id=thread_id,
         source=source,
         client=client,
+        memories=resolved_memories,
+        memory_provider=memory_provider,
+        memory_enabled=memory_enabled,
     )
     return GraphRuntime(
         settings=settings,
@@ -79,4 +104,8 @@ def build_graph_runtime(
         observer=observer,
         receipts=receipt_store,
         audits=audit_store,
+        memories=resolved_memories,
+        memory_provider=memory_provider,
+        memory_enabled=memory_enabled,
+        handoffs=handoffs or HandoffStore(pool),
     )

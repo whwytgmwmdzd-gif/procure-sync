@@ -128,6 +128,19 @@ class Settings(BaseSettings):
     confirm_ttl_seconds: int = Field(default=300, ge=30, le=3600)
     # 达到该金额的采购申请建议转人工复核；0 表示关闭该提示。
     handoff_amount_threshold: float = Field(default=50000, ge=0)
+    # 长期记忆总开关；关闭后不检索也不自动写入，已有数据仍可由用户管理。
+    memory_enabled: bool = True
+    # 每轮最多注入的长期记忆条数，避免记忆段落挤压知识库与对话历史。
+    memory_top_k: int = Field(default=3, ge=1, le=8)
+    # 长期记忆的余弦相似度门槛，独立于知识库阈值，避免无关偏好干扰回答。
+    memory_min_similarity: float = Field(default=0.45, ge=-1, le=1)
+    # 注入提示词的长期记忆总字数上限；单条正文上限用于防止记忆库无限膨胀。
+    memory_max_chars: int = Field(default=800, ge=100, le=3000)
+    memory_max_content_chars: int = Field(default=500, ge=50, le=2000)
+    # 单用户最多保留的记忆条数，避免个人记忆无限增长拖慢向量检索。
+    memory_max_items: int = Field(default=200, ge=20, le=1000)
+    # 转人工摘要上限，仅保存可读摘要，完整上下文仍留在 LangGraph 检查点。
+    handoff_summary_max_chars: int = Field(default=1000, ge=100, le=4000)
     # 多轮收集写操作字段的会话有效期，允许用户分多轮补充供应商信息。
     write_draft_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
     # n8n 时代的多轮写草稿接口默认下线；仅迁移排障时显式开启，避免与主 Agent 并存两套写路径。

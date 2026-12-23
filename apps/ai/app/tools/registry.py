@@ -9,9 +9,11 @@ from pydantic import BaseModel
 from app.tools.models import (
     DecideRequest,
     DraftRequest,
+    HumanHandoffRequest,
     InventoryMovementQuery,
     InventoryQuery,
     InvoiceQuery,
+    MemoryRememberRequest,
     OrderStatusQuery,
     PaymentQuery,
     PendingApprovalQuery,
@@ -67,9 +69,13 @@ class ToolSpec:
     enabled: bool = True
     # 业务数据范围：department 表示按当前账号部门行级隔离，跨部门授权可见全部。
     data_scope: str = "department"
+    # 登录即可使用的自用工具：匿名会话不展示，已登录账号无需额外业务按钮权限。
+    login_required: bool = False
 
-    def allowed(self, permissions: frozenset[str]) -> bool:
-        """权限集合覆盖工具要求时才向模型公开该工具。"""
+    def allowed(self, permissions: frozenset[str], *, authenticated: bool = False) -> bool:
+        """权限集合覆盖工具要求时才公开；登录自用工具只判断会话是否已登录。"""
+        if self.login_required:
+            return authenticated
         return self.required_permissions <= permissions
 
     def governance(self) -> dict[str, Any]:
@@ -338,6 +344,46 @@ def build_registry(
             display="生成审批草案",
             source_scope="POST /purchase-requests/{id}/approve|reject",
             enabled=spec_enabled("decide_purchase_request"),
+            **write_policy,
+        ),
+        ToolSpec(
+            name="remember_user_memory",
+            description=(
+                "当用户明确要求记住个人偏好、供应商事实、画像或常问主题时写入长期记忆。"
+                "只在用户原话明确要求记住时调用，不要自行推断或保存密码、密钥、联系方式。"
+                "长期记忆按用户隔离，用户关闭开关后调用会失败。"
+            ),
+            params_model=MemoryRememberRequest,
+            handler=handlers["remember_user_memory"],
+            read_only=False,
+            confirm_required=False,
+            # 登录用户自用能力：处理函数内校验 user_id，不额外依赖业务按钮权限。
+            required_permissions=frozenset(),
+            login_required=True,
+            timeout=timeout,
+            display="保存长期记忆",
+            source_scope="ai.user_memories",
+            enabled=spec_enabled("remember_user_memory"),
+            **write_policy,
+        ),
+        ToolSpec(
+            name="request_human_handoff",
+            description=(
+                "当用户明确要求转人工/投诉，或你确认当前工具与知识不足以继续处理时调用。"
+                "summary 要写清用户诉求、已查到的事实和仍需人工确认的点；"
+                "调用后本轮会挂起等待人工回复，不要继续编造最终答案。"
+            ),
+            params_model=HumanHandoffRequest,
+            handler=handlers["request_human_handoff"],
+            read_only=False,
+            confirm_required=False,
+            # 登录用户即可申请人工介入，处理函数内同样拒绝匿名调用。
+            required_permissions=frozenset(),
+            login_required=True,
+            timeout=timeout,
+            display="转人工处理",
+            source_scope="ai.handoffs",
+            enabled=spec_enabled("request_human_handoff"),
             **write_policy,
         ),
     ]

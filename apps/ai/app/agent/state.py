@@ -8,6 +8,8 @@ from psycopg_pool import AsyncConnectionPool
 
 from app.config import Settings
 from app.services.confirmations import ConfirmationStore, PendingWrite
+from app.services.handoffs import HandoffStore
+from app.services.memories import MemoryStore
 from app.services.tool_audit import ToolAuditStore
 from app.services.tool_receipts import ToolReceiptStore
 from app.tools.handlers import ToolContext
@@ -67,6 +69,21 @@ class AgentState(TypedDict, total=False):
     finished: bool
     # 本轮停止原因，随 done 事件回传，便于前端解释为什么结束。
     stop_reason: str
+    # 本轮注入的长期记忆；只保留必要字段，原文已在提示词中做长度限制。
+    memories: list[dict[str, Any]]
+    # 是否实际注入长期记忆，用于 SSE 调试事件和观测 span。
+    memory_used: bool
+    # 用户明确要求或 Agent 判断需要转人工。
+    handoff_requested: bool
+    # 转人工稳定原因编码与给人工客服的摘要。
+    handoff_reason: str
+    handoff_summary: str
+    # 转人工记录 ID 与状态；检查点存在期间用于恢复。
+    handoff_id: str
+    handoff_status: str
+    # 人工回复正文与处理人显示名。
+    handoff_reply: str
+    handoff_assigned_name: str
 
 
 @dataclass
@@ -99,5 +116,13 @@ class GraphRuntime:
     receipts: ToolReceiptStore | None = None
     # 全量工具审计仓库，记录工具调用与确认门禁事件。
     audits: ToolAuditStore | None = None
+    # 长期记忆仓储，供记忆工具写入；流式检索由路由层预取后放入 extras。
+    memories: MemoryStore | None = None
+    # 与知识库同源同维度的向量提供方，供记忆工具和检索复用。
+    memory_provider: Any = None
+    # 用户长期记忆开关，关闭时工具拒绝自动写入。
+    memory_enabled: bool = True
+    # 转人工记录仓储，图节点创建和关闭记录时使用。
+    handoffs: HandoffStore | None = None
     # 供测试或扩展节点读取的附加信息，不参与序列化。
     extras: dict[str, Any] = field(default_factory=dict)

@@ -34,12 +34,16 @@ from app.schemas.api import (
     ConversationListResponse,
     DocumentResponse,
     FeedbackRequest,
+    HandoffReplyRequest,
     HealthResponse,
     KnowledgeDocumentCreate,
     KnowledgeDocumentUpdate,
     KnowledgeReindexRequest,
     KnowledgeReviewRequest,
     KnowledgeRollbackRequest,
+    MemoryCreate,
+    MemorySettingsUpdate,
+    MemoryUpdate,
     PreferenceUpdate,
     ReceiptResolveRequest,
     SearchRequest,
@@ -57,6 +61,7 @@ from app.services.business_api import BusinessAPI, BusinessError
 from app.services.conversations import ConversationStore
 from app.services.documents import extract_text, search_documents
 from app.services.embedding import create_embedding
+from app.services.handoffs import HANDOFF_STATUSES, HandoffStore
 from app.services.history import build_history_plan, plan_history
 from app.services.knowledge import (
     MAX_CHUNKS,
@@ -80,6 +85,7 @@ from app.services.knowledge_access import (
     can_manage_knowledge,
     can_view_knowledge,
 )
+from app.services.memories import MemoryStore
 from app.services.n8n_agent import stream_n8n_agent
 from app.services.notifications import filter_unnotified, record_notified
 from app.services.observability import (
@@ -164,6 +170,9 @@ async def health(request: Request) -> dict:
             await connection.execute("SELECT 1 FROM ai.feedback LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.bad_cases LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.user_preferences LIMIT 0")
+            await connection.execute("SELECT 1 FROM ai.user_memories LIMIT 0")
+            await connection.execute("SELECT 1 FROM ai.memory_settings LIMIT 0")
+            await connection.execute("SELECT 1 FROM ai.handoffs LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.approval_notifications LIMIT 0")
             cursor = await connection.execute("""
                 SELECT format_type(atttypid, atttypmod) AS type FROM pg_attribute
@@ -193,6 +202,148 @@ def sse_event(name: str, payload: dict) -> str:
 def sse_error(code: str, message: str) -> str:
     """错误使用具名事件，前端无需解析堆栈。"""
     return sse_event("error", {"code": code, "message": message})
+
+
+def _is_handoff_manager(user: dict[str, Any] | None) -> bool:
+    """沿用审批权限作为人工客服权限，管理员始终可跨部门处理。"""
+    if not user:
+        return False
+    if str(user.get("role") or "") == "admin":
+        return True
+    permissions = user.get("permissions")
+    if isinstance(permissions, (list, tuple, set, frozenset)):
+        return "approvals:view" in {str(item) for item in permissions}
+    return str(user.get("role") or "") in {"approver", "admin"}
+
+
+def _handoff_department_scope(user: dict[str, Any]) -> str:
+    """管理员或跨部门权限返回空串，其余客服只能看本部门队列。"""
+    if str(user.get("role") or "") == "admin":
+        return ""
+    permissions = user.get("permissions")
+    if isinstance(permissions, (list, tuple, set, frozenset)) and (
+        "data:all-departments" in {str(item) for item in permissions}
+    ):
+        return ""
+    return str(user.get("department") or "未分配部门")
+
+
+def _can_access_handoff(user: dict[str, Any], item: dict[str, Any]) -> bool:
+    """所有者可查看自己的记录，人工客服还需部门范围匹配。"""
+    user_id = str(user.get("id") or "")
+    if user_id and user_id == str(item.get("user_id") or ""):
+        return True
+    if not _is_handoff_manager(user):
+        return False
+    department = _handoff_department_scope(user)
+    return not department or department == str(item.get("department") or "")
+
+
+async def _load_memory_context(
+    request: Request,
+    *,
+    settings: Any,
+    user_id: str,
+    query: str,
+    deadline: float,
+    observer: Any,
+) -> tuple[list[dict[str, Any]], bool, MemoryStore | None, Any, bool]:
+    """按当前用户检索长期记忆；返回注入项、是否命中、仓储、向量提供方与用户开关。"""
+    if not user_id or not settings.memory_enabled or not query.strip():
+        return [], False, None, None, False
+    store = MemoryStore(
+        request.app.state.pool,
+        max_content_chars=settings.memory_max_content_chars,
+        max_items=settings.memory_max_items,
+    )
+    started_at = datetime.now(UTC)
+    started = time.perf_counter()
+    try:
+        enabled = (await store.get_settings(user_id))["enabled"]
+        if not enabled:
+            return [], False, store, None, False
+        provider = create_embedding(settings, request.app.state.http)
+        async with asyncio.timeout(
+            min(2.5, max(0.001, deadline - time.monotonic()))
+        ):
+            items = await store.search(
+                user_id,
+                query,
+                provider,
+                top_k=settings.memory_top_k,
+                min_similarity=settings.memory_min_similarity,
+            )
+        selected: list[dict[str, Any]] = []
+        used_chars = 0
+        for item in items:
+            remaining = settings.memory_max_chars - used_chars
+            if remaining <= 0:
+                break
+            content = str(item.get("content") or "").strip()[:remaining]
+            if not content:
+                continue
+            # 检查点只保留提示词需要的字段，避免把时间戳等完整数据库行写入图状态。
+            selected.append(
+                {
+                    "kind": str(item.get("kind") or ""),
+                    "kind_label": str(item.get("kind_label") or ""),
+                    "content": content,
+                    "similarity": item.get("similarity"),
+                }
+            )
+            used_chars += len(content)
+        observer.add_span(
+            "retrieval",
+            "memory.retrieval",
+            started_at=started_at,
+            ended_at=datetime.now(UTC),
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            attributes={
+                "used": bool(selected),
+                "count": len(selected),
+                "top_k": settings.memory_top_k,
+            },
+        )
+        return selected, bool(selected), store, provider, True
+    except Exception as error:
+        # 记忆是增强能力，不能因向量服务或表缺失影响知识库、工具与 SSE。
+        logger.info("长期记忆检索失败，本轮按无记忆处理：%s", type(error).__name__)
+        observer.add_span(
+            "retrieval",
+            "memory.retrieval",
+            started_at=started_at,
+            ended_at=datetime.now(UTC),
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            status="fallback",
+            error={"type": type(error).__name__, "message": str(error)[:200]},
+            attributes={"used": False, "count": 0},
+        )
+        # 向量或数据库异常时保留仓储与开关状态，记忆工具仍可给出明确的可用性反馈。
+        return [], False, store, None, True
+
+
+async def _checkpoint_info(request: Request, thread_id: str) -> dict[str, Any]:
+    """读取检查点是否存在及下一个节点，不返回状态原文中的业务内容。"""
+    if not thread_id:
+        return {"exists": False, "next": [], "checkpoint_id": ""}
+    try:
+        graph = build_agent_graph(
+            request.app.state.checkpointer or MemorySaver(),
+            request.app.state.settings,
+        )
+        snapshot = await graph.aget_state(
+            {"configurable": {"thread_id": thread_id}}
+        )
+        config = snapshot.config or {}
+        configurable = config.get("configurable") or {}
+        return {
+            "exists": bool(snapshot.values),
+            "next": list(snapshot.next or []),
+            "checkpoint_id": str(configurable.get("checkpoint_id") or ""),
+        }
+    except Exception:
+        logger.info("读取转人工检查点信息失败：thread_id=%s", thread_id, exc_info=True)
+        return {"exists": False, "next": [], "checkpoint_id": ""}
 
 
 def _verify_n8n_bridge(request: Request) -> None:
@@ -952,6 +1103,348 @@ async def put_preferences(body: PreferenceUpdate, request: Request) -> dict:
     return {"items": data}
 
 
+@router.get("/memories/settings")
+async def get_memory_settings(request: Request) -> dict:
+    """返回当前账号的长期记忆开关；关闭只停止使用，不删除已有内容。"""
+    user = await _login_user(request, request.headers.get("authorization", ""))
+    try:
+        store = MemoryStore(request.app.state.pool)
+        return {"item": await store.get_settings(str(user.get("id") or ""))}
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 长期记忆数据库暂不可用") from error
+
+
+@router.put("/memories/settings")
+async def put_memory_settings(body: MemorySettingsUpdate, request: Request) -> dict:
+    """开启或关闭长期记忆，已有记忆保留并可继续查看和删除。"""
+    user = await _login_user(request, request.headers.get("authorization", ""))
+    try:
+        store = MemoryStore(request.app.state.pool)
+        item = await store.set_enabled(
+            str(user.get("id") or ""),
+            body.enabled,
+        )
+        return {"item": item}
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 长期记忆数据库暂不可用") from error
+
+
+@router.get("/memories")
+async def list_memories(
+    request: Request,
+    kind: str = Query(default="", max_length=32),
+    keyword: str = Query(default="", max_length=200),
+) -> dict:
+    """只列出当前账号的记忆，支持类型与正文关键字过滤。"""
+    user = await _login_user(request, request.headers.get("authorization", ""))
+    try:
+        store = MemoryStore(request.app.state.pool)
+        items = await store.list(
+            str(user.get("id") or ""),
+            kind=kind,
+            keyword=keyword,
+        )
+        return {"items": items}
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 长期记忆数据库暂不可用") from error
+
+
+@router.post("/memories", status_code=201)
+async def create_memory(body: MemoryCreate, request: Request) -> dict:
+    """用户手动新增长期记忆；内容必须通过长度与敏感信息校验。"""
+    user = await _login_user(request, request.headers.get("authorization", ""))
+    try:
+        settings = request.app.state.settings
+        provider = create_embedding(settings, request.app.state.http)
+        store = MemoryStore(
+            request.app.state.pool,
+            max_content_chars=settings.memory_max_content_chars,
+            max_items=settings.memory_max_items,
+        )
+        item = await store.create(
+            str(user.get("id") or ""),
+            kind=body.kind,
+            content=body.content,
+            provider=provider,
+            source="manual",
+            automatic=False,
+        )
+        return {"item": item}
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (httpx.HTTPError, KeyError, TypeError) as error:
+        raise HTTPException(502, "Embedding 服务响应异常，请检查配置与维度") from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 长期记忆数据库暂不可用") from error
+
+
+@router.put("/memories/{memory_id}")
+async def update_memory(memory_id: str, body: MemoryUpdate, request: Request) -> dict:
+    """编辑自己的记忆；正文变更时重新嵌入并保留用户隔离。"""
+    user = await _login_user(request, request.headers.get("authorization", ""))
+    try:
+        settings = request.app.state.settings
+        provider = create_embedding(settings, request.app.state.http)
+        store = MemoryStore(
+            request.app.state.pool,
+            max_content_chars=settings.memory_max_content_chars,
+            max_items=settings.memory_max_items,
+        )
+        item = await store.update(
+            str(user.get("id") or ""),
+            memory_id,
+            kind=body.kind,
+            content=body.content,
+            provider=provider,
+        )
+        if item is None:
+            raise HTTPException(404, "记忆不存在")
+        return {"item": item}
+    except HTTPException:
+        raise
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (httpx.HTTPError, KeyError, TypeError) as error:
+        raise HTTPException(502, "Embedding 服务响应异常，请检查配置与维度") from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 长期记忆数据库暂不可用") from error
+
+
+@router.delete("/memories/{memory_id}", status_code=204)
+async def delete_memory(memory_id: str, request: Request) -> None:
+    """按 ID 删除自己的记忆；其他账号的同 ID 记录仍不可见。"""
+    user = await _login_user(request, request.headers.get("authorization", ""))
+    try:
+        deleted = await MemoryStore(request.app.state.pool).delete(
+            str(user.get("id") or ""),
+            memory_id,
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 长期记忆数据库暂不可用") from error
+    if not deleted:
+        raise HTTPException(404, "记忆不存在")
+
+
+@router.delete("/memories")
+async def clear_memories(
+    request: Request,
+    keyword: str = Query(default="", max_length=200),
+) -> dict:
+    """清空当前账号全部记忆，或按关键字批量清理匹配内容。"""
+    user = await _login_user(request, request.headers.get("authorization", ""))
+    try:
+        deleted = await MemoryStore(request.app.state.pool).clear(
+            str(user.get("id") or ""),
+            keyword=keyword,
+        )
+        return {"deleted": deleted}
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 长期记忆数据库暂不可用") from error
+
+
+def _handoff_status_filter(status: str) -> str:
+    """把未知筛选值视为不过滤，避免前端旧枚举导致整个队列 422。"""
+    value = str(status or "").strip()
+    return value if value in HANDOFF_STATUSES else ""
+
+
+@router.get("/handoffs")
+async def list_my_handoffs(
+    request: Request,
+    status: str = Query(default="", max_length=32),
+    limit: int = Query(default=20, ge=1, le=100),
+) -> dict:
+    """普通用户只能查看自己发起的转人工记录和处理进度。"""
+    user = await _login_user(request, request.headers.get("authorization", ""))
+    try:
+        items = await HandoffStore(request.app.state.pool).list_for_user(
+            str(user.get("id") or ""),
+            status=_handoff_status_filter(status),
+            limit=limit,
+        )
+        return {"items": items}
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "转人工记录数据库暂不可用") from error
+
+
+@router.get("/handoffs/queue")
+async def list_handoff_queue(
+    request: Request,
+    status: str = Query(default="", max_length=32),
+    department: str = Query(default="", max_length=64),
+    limit: int = Query(default=50, ge=1, le=100),
+) -> dict:
+    """管理员或具备审批查看权限的客服查看队列，非管理员受部门范围限制。"""
+    user = await _login_user(request, request.headers.get("authorization", ""))
+    if not _is_handoff_manager(user):
+        raise HTTPException(403, "仅管理员或客服角色可处理转人工队列")
+    # 部门范围留空表示可跨部门；否则强制覆盖查询参数，防止越权筛选。
+    scope = _handoff_department_scope(user)
+    try:
+        items = await HandoffStore(request.app.state.pool).list_queue(
+            status=_handoff_status_filter(status),
+            department=scope or department,
+            limit=limit,
+        )
+        return {
+            "items": items,
+            "scope": {"department": scope, "cross_department": not scope},
+        }
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "转人工记录数据库暂不可用") from error
+
+
+@router.get("/handoffs/{handoff_id}")
+async def get_handoff(handoff_id: str, request: Request) -> dict:
+    """所有者或授权客服可查看记录摘要与检查点是否存在。"""
+    user = await _login_user(request, request.headers.get("authorization", ""))
+    try:
+        store = HandoffStore(request.app.state.pool)
+        item = await store.get(handoff_id)
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "转人工记录数据库暂不可用") from error
+    if item is None:
+        raise HTTPException(404, "转人工记录不存在")
+    if not _can_access_handoff(user, item):
+        raise HTTPException(403, "无权查看该转人工记录")
+    return {
+        "item": item,
+        "checkpoint": await _checkpoint_info(request, item["thread_id"]),
+    }
+
+
+@router.post("/handoffs/{handoff_id}/reply")
+async def reply_handoff(
+    handoff_id: str,
+    body: HandoffReplyRequest,
+    request: Request,
+) -> dict:
+    """人工客服提交回复后从检查点恢复图，把回复写入记录与会话历史。"""
+    user = await _login_user(request, request.headers.get("authorization", ""))
+    if not _is_handoff_manager(user):
+        raise HTTPException(403, "仅管理员或客服角色可回复转人工")
+    settings = request.app.state.settings
+    store = HandoffStore(request.app.state.pool)
+    try:
+        item = await store.get(handoff_id)
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "转人工记录数据库暂不可用") from error
+    if item is None:
+        raise HTTPException(404, "转人工记录不存在")
+    if not _can_access_handoff(user, item):
+        raise HTTPException(403, "无权处理该转人工记录")
+    if item["status"] != "waiting_human":
+        raise HTTPException(409, "该记录已被处理或正在恢复")
+    reply_text = body.reply.strip()
+    if not reply_text:
+        raise HTTPException(422, "人工回复不能为空")
+    assigned_name = str(user.get("displayName") or user.get("name") or "人工客服")
+    claimed = await store.claim(
+        handoff_id,
+        assigned_id=str(user.get("id") or ""),
+        assigned_name=assigned_name,
+        reply=reply_text,
+    )
+    if claimed is None:
+        raise HTTPException(409, "该记录已被其他客服领取")
+    # 恢复运行不携带任何业务令牌：人工回复节点只读写检查点与转人工记录。
+    handoff_user = {
+        "id": item["user_id"],
+        "displayName": item["user_name"],
+        "role": item["user_role"],
+        "department": item["department"],
+    }
+    observer = RunObserver(
+        str(item.get("run_id") or item["id"]),
+        thread_id=item["thread_id"],
+        user_id=item["user_id"],
+        conversation_id=item["conversation_id"],
+        title=item["summary"][:120],
+        prompt_version=f"{SYSTEM_PROMPT_SPEC.label},{TOOL_PROMPT_SPEC.label}",
+        metadata={"handoff_id": item["id"], "mode": "handoff_reply"},
+    )
+    runtime = build_graph_runtime(
+        settings,
+        request.app.state.http,
+        request.app.state.pool,
+        request.app.state.confirmations,
+        "",
+        handoff_user,
+        deadline=time.monotonic() + settings.agent_timeout_seconds,
+        thread_id=item["thread_id"],
+        observer=observer,
+        handoffs=store,
+        memory_enabled=bool(settings.memory_enabled),
+    )
+    graph = build_agent_graph(
+        request.app.state.checkpointer or MemorySaver(),
+        settings,
+    )
+    try:
+        values = await resume_graph(
+            graph,
+            graph_config(item["thread_id"], runtime),
+            {"reply": reply_text, "assigned_name": assigned_name},
+            settings.agent_timeout_seconds,
+        )
+    except Exception as error:
+        logger.warning("恢复转人工会话失败：id=%s", handoff_id, exc_info=True)
+        await store.reset_waiting(handoff_id)
+        raise HTTPException(503, "恢复转人工会话失败，记录已退回等待") from error
+    if values is None:
+        # 检查点丢失时明确失败并允许其他客服重试，不能伪造成已回复。
+        await store.reset_waiting(handoff_id)
+        raise HTTPException(409, "检查点不存在或已结束，记录已退回等待")
+    final_text = str(values.get("final_text") or "").strip()
+    if not final_text:
+        final_text = f"{assigned_name}回复：{reply_text}"
+    closed = await store.close(handoff_id, reply=reply_text)
+    # 原聊天任务停在 waiting_human，人工处理后回写为完成，避免任务列表长期挂起。
+    await close_thread_task(
+        request.app.state.pool,
+        item["thread_id"],
+        "completed",
+        "handoff_resumed",
+    )
+    conversation_store: ConversationStore | None = getattr(
+        request.app.state, "conversations", None
+    )
+    if conversation_store and item["conversation_id"]:
+        try:
+            await conversation_store.append_message(
+                item["user_id"],
+                item["conversation_id"],
+                "assistant",
+                final_text,
+                {
+                    "kind": "handoff_reply",
+                    "handoff_id": item["id"],
+                    "run_id": item["run_id"],
+                    "assigned_name": assigned_name,
+                },
+            )
+        except (DatabaseError, PoolTimeout):
+            logger.warning("保存人工回复到会话失败：id=%s", handoff_id, exc_info=True)
+    await persist_observer(
+        request.app.state.pool,
+        observer,
+        "completed",
+        "handoff_resumed",
+        None,
+    )
+    return {"item": closed or claimed, "reply": final_text}
+
+
 @router.post("/chat")
 async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
     """先检索知识库，再交给 Agent 循环调用工具并流式返回。"""
@@ -1071,6 +1564,8 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
         collected_warning = ""
         confirmation_expired = False
         pending_confirmation = False
+        # 转人工会在检查点中断，本轮没有 done 帧，需要单独标记等待人工状态。
+        handoff_pending = False
         assistant_persisted = False
         stop_reason = ""
         run_error: dict[str, Any] | None = None
@@ -1225,6 +1720,33 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                 return
 
             query = latest_user_text
+            # 长期记忆先于知识库检索：失败静默，成功只注入简短偏好段落。
+            (
+                memory_items,
+                memory_used,
+                memory_store,
+                memory_provider,
+                memory_enabled,
+            ) = await _load_memory_context(
+                request,
+                settings=settings,
+                user_id=user_id,
+                query=query,
+                deadline=deadline,
+                observer=observer,
+            )
+            if user_id:
+                # 只回传是否使用与记忆类型，不把记忆原文再次发给前端或写入日志。
+                yield sse_event(
+                    "memory",
+                    {
+                        "used": memory_used,
+                        "count": len(memory_items),
+                        "kinds": sorted(
+                            {str(item.get("kind") or "") for item in memory_items}
+                        ),
+                    },
+                )
             hits: list[dict] = []
             if body.use_knowledge_base and query:
                 retrieval_started_at = datetime.now(UTC)
@@ -1332,6 +1854,13 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                         preferences=preferences,
                         history_summary=history_plan.summary,
                         observer=observer,
+                        memories=memory_items,
+                        memory_used=memory_used,
+                        memory_enabled=memory_enabled,
+                        memory_store=memory_store,
+                        memory_provider=memory_provider,
+                        handoffs=HandoffStore(request.app.state.pool),
+                        conversation_id=conversation_id or "",
                     ):
                         if await request.is_disconnected():
                             client_disconnected = True
@@ -1347,6 +1876,9 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                         elif name == "tool_result" and payload.get("confirmation"):
                             confirmation_expired = True
                             pending_confirmation = True
+                        elif name == "handoff":
+                            # 图已在 await_handoff 中断，停止原因由图状态决定，不依赖 done 帧。
+                            handoff_pending = bool(payload.get("id"))
                         elif name == "error":
                             run_error = {
                                 "code": str(payload.get("code") or "agent_failed"),
@@ -1368,6 +1900,9 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                     "code": "agent_failed",
                     "message": "AI 助手处理失败，请稍后重试。",
                 }
+            if handoff_pending and not stop_reason:
+                # 中断挂起时没有 done 帧，这里补稳定停止原因供任务与观测归类。
+                stop_reason = "handoff_pending"
             message_id = await persist_assistant()
             if message_id:
                 yield sse_event("message", {"id": message_id})
@@ -1380,6 +1915,7 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
             run_status, run_stop_reason = classify_run_outcome(
                 stop_reason,
                 pending_confirmation=pending_confirmation,
+                handoff_pending=handoff_pending,
                 error=run_error,
             )
             observer.set_output(
@@ -1405,8 +1941,12 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                     request.app.state.pool,
                     task_id,
                     task_stop_reason,
-                    # 等待人工确认时任务不结束，确认或取消后再落最终状态。
-                    "waiting_confirmation" if pending_confirmation and not stop_reason else "",
+                    # 等待人工确认或人工处理时任务不结束，恢复后再落最终状态。
+                    "waiting_confirmation"
+                    if pending_confirmation and not stop_reason and not handoff_pending
+                    else "waiting_human"
+                    if handoff_pending
+                    else "",
                 )
 
     return StreamingResponse(
