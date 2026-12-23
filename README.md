@@ -226,6 +226,8 @@ Linux/macOS 将 `.venv\Scripts\python` 换成 `.venv/bin/python`。根目录 `pn
 
 知识库文档已接入生命周期、不可变版本快照、审计事件、检索阶段权限过滤和管理页面；状态机、权限矩阵、迁移/回滚与已知限制见 [docs/kb-governance.md](docs/kb-governance.md)。LangGraph 负责编排、状态和人工确认恢复，检查点只写 `ai` schema；采购数据仍只能通过 NestJS HTTP 接口读取。图结构、状态字段、检查点表、`interrupt/resume` 和未完成项见 [docs/langgraph-agent.md](docs/langgraph-agent.md)。工具超时/重试/熔断、写操作确认执行、`ai.tool_receipts` 三态回执、管理 API 与页面入口见 [docs/tool-platform.md](docs/tool-platform.md)。A2A `0.3.0` Agent Card、JSON-RPC 任务委派、SSE、权限复用与双 Agent 演示见 [docs/a2a.md](docs/a2a.md)。
 
+长期语义记忆与转人工升级见 [docs/runtime-memory-handoff.md](docs/runtime-memory-handoff.md)：`ai.user_memories` / `ai.memory_settings` 按用户隔离偏好与供应商事实，每轮按相似度注入；`ai.handoffs` 与 LangGraph `interrupt` 挂起等待人工，客服在「系统管理 → 转人工处理」提交回复后从检查点恢复并写回会话历史。
+
 ### 双账号验收
 
 1. 用申请账号保存草稿并提交。切换到独立审批员账号，在「审批中心 → 待我审批」核对事由、明细、金额。申请账号不能审批自己的单据。
