@@ -75,6 +75,13 @@ const routes: RouteRecordRaw[] = [
         meta: { title: 'AI 工具审计', adminOnly: true }
       },
       {
+        path: '/ai/handoffs',
+        name: 'ai-handoffs',
+        component: () => import('@/views/handoffs/HandoffQueueView.vue'),
+        // 沿用审批查看权限作为人工客服入口，管理员始终可跨部门处理。
+        meta: { title: '转人工处理', permissionsAny: ['approvals:view'] }
+      },
+      {
         path: '/knowledge',
         name: 'knowledge',
         component: () => import('@/views/knowledge/KnowledgeManagementView.vue'),

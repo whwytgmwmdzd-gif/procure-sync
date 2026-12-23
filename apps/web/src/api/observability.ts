@@ -42,6 +42,8 @@ export interface ObservabilityRunMetrics {
   stopped: number
   /** 等待人工确认数。 */
   waiting_confirmation: number
+  /** 等待人工客服处理数；旧后端可能不返回该字段。 */
+  waiting_handoff?: number
   /** 仍在执行中的运行数。 */
   running: number
   /** 成功率；无终态样本时为 null。 */

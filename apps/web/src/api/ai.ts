@@ -54,6 +54,115 @@ export interface AiConversationDetail {
   messages: AiMessage[]
 }
 
+/** 长期记忆类型编码，与后端白名单保持一致。 */
+export type AiMemoryKind = 'preference' | 'supplier_fact' | 'profile' | 'topic'
+
+/** 记忆类型的中文选项，管理弹窗与后端标签共用。 */
+export const AI_MEMORY_KINDS: Array<{ value: AiMemoryKind; label: string }> = [
+  /** 回答偏好、格式或习惯。 */
+  { value: 'preference', label: '个人偏好' },
+  /** 供应商账期、联系人等已知事实。 */
+  { value: 'supplier_fact', label: '供应商事实' },
+  /** 用户画像，例如负责的采购范围。 */
+  { value: 'profile', label: '用户画像' },
+  /** 经常询问的主题。 */
+  { value: 'topic', label: '常问主题' }
+]
+
+/** 当前用户的一条长期记忆，正文已由后端裁剪与脱敏校验。 */
+export interface AiMemory {
+  /** 记忆 UUID。 */
+  id: string
+  /** 记忆类型编码。 */
+  kind: AiMemoryKind
+  /** 记忆类型中文名。 */
+  kind_label: string
+  /** 记忆正文。 */
+  content: string
+  /** 写入来源：manual 手动、agent 工具写入。 */
+  source: string
+  /** 是否可用于检索注入。 */
+  enabled: boolean
+  /** 写入时的检查点线程，供溯源。 */
+  thread_id: string
+  /** 写入时的运行标识，供溯源。 */
+  run_id: string
+  /** 创建时间。 */
+  created_at: string
+  /** 最近更新时间。 */
+  updated_at: string
+}
+
+/** 长期记忆的用户级开关，关闭后保留已有内容。 */
+export interface AiMemorySettings {
+  /** 是否启用检索注入与 Agent 自动写入。 */
+  enabled: boolean
+}
+
+/** 转人工记录，聊天卡片与客服队列共用同一结构。 */
+export interface AiHandoff {
+  /** 转人工记录 UUID。 */
+  id: string
+  /** LangGraph 检查点线程标识。 */
+  thread_id?: string
+  /** 触发时的运行标识。 */
+  run_id?: string
+  /** 关联的会话 UUID。 */
+  conversation_id?: string
+  /** 发起人账号 ID。 */
+  user_id?: string
+  /** 发起人显示名。 */
+  user_name?: string
+  /** 发起人角色编码。 */
+  user_role?: string
+  /** 发起人部门。 */
+  department?: string
+  /** 原因编码。 */
+  reason: string
+  /** 原因中文名。 */
+  reason_label?: string
+  /** 给人工客服的上下文摘要。 */
+  summary: string
+  /** waiting_human / resumed / closed。 */
+  status: string
+  /** 状态中文名。 */
+  status_label?: string
+  /** 处理人账号 ID。 */
+  assigned_id?: string
+  /** 处理人显示名。 */
+  assigned_name?: string
+  /** 人工回复正文。 */
+  reply?: string
+  /** 触发时的上下文摘要，不含业务凭据。 */
+  context?: Record<string, unknown>
+  /** 创建时间。 */
+  created_at: string
+  /** 最近更新时间。 */
+  updated_at?: string
+  /** 恢复时间。 */
+  resumed_at?: string | null
+  /** 处理完成时间。 */
+  closed_at?: string | null
+}
+
+/** 转人工检查点信息，仅用于客服排查是否能恢复。 */
+export interface AiHandoffCheckpoint {
+  /** 检查点是否仍存在。 */
+  exists: boolean
+  /** 下一个待执行节点。 */
+  next: string[]
+  /** 检查点标识。 */
+  checkpoint_id: string
+}
+
+/** 转人工队列响应，scope 表示当前客服可见的部门范围。 */
+export interface AiHandoffQueue {
+  /** 队列记录。 */
+  items: AiHandoff[]
+  /** 数据范围；department 为空表示可跨部门。 */
+  scope: { department: string; cross_department: boolean }
+}
+
 /** 工具执行阶段，前端据此展示“正在查询/已完成/失败”。 */
 export interface AiToolStage {
   /** 模型生成的调用 ID，用于匹配 tool_call 与 tool_result。 */
@@ -218,6 +327,10 @@ export interface AiMessage {
   confirmedLabel?: string
   /** 确认创建失败原因。 */
   confirmError?: string
+  /** 本轮已转人工，展示等待与处理状态。 */
+  handoff?: AiHandoff
+  /** 本轮实际注入的长期记忆条数，用于轻量提示。 */
+  memoryCount?: number
 }
 
 /** 工具调用开始事件。 */
@@ -268,6 +381,10 @@ export interface AiStreamHandlers {
   onToolCall: (call: AiToolCallEvent) => void
   /** 工具执行完成。 */
   onToolResult: (result: AiToolResultEvent) => void
+  /** 本轮是否注入长期记忆，只含数量与类型。 */
+  onMemory?: (summary: { used: boolean; count: number; kinds: string[] }) => void
+  /** 本轮已转人工并挂起等待。 */
+  onHandoff?: (handoff: AiHandoff) => void
 }
 
 /** AI 服务基地址，Compose 中使用同源路径；知识库管理接口复用同一入口。 */
@@ -537,6 +654,18 @@ function handleFrame(eventName: string, payload: Record<string, unknown>, handle
   }
   if (eventName === 'tool_result') {
     handlers.onToolResult(payload as unknown as AiToolResultEvent)
+    return
+  }
+  if (eventName === 'memory') {
+    handlers.onMemory?.({
+      used: Boolean(payload.used),
+      count: typeof payload.count === 'number' ? payload.count : 0,
+      kinds: Array.isArray(payload.kinds) ? payload.kinds.map((kind) => String(kind)) : []
+    })
+    return
+  }
+  if (eventName === 'handoff') {
+    handlers.onHandoff?.(payload as unknown as AiHandoff)
   }
 }
 
@@ -650,4 +779,166 @@ export async function revokeAiFeedback(
     }
   )
   if (!response.ok) throw new Error(await aiError(response, '撤销反馈失败'))
+}
+
+/** 读取当前账号的长期记忆开关。 */
+export async function getAiMemorySettings(accessToken?: string): Promise<AiMemorySettings> {
+  if (!accessToken) throw new Error('登录状态已失效，请重新登录')
+  const response = await fetch(`${aiBaseUrl()}/api/ai/memories/settings`, {
+    headers: aiHeaders(accessToken)
+  })
+  if (!response.ok) throw new Error(await aiError(response, '加载记忆开关失败'))
+  const payload = await response.json() as { item: AiMemorySettings }
+  return payload.item
+}
+
+/** 保存长期记忆开关；关闭后保留已有记忆但不再检索与自动写入。 */
+export async function saveAiMemorySettings(
+  enabled: boolean,
+  accessToken?: string
+): Promise<AiMemorySettings> {
+  if (!accessToken) throw new Error('登录状态已失效，请重新登录')
+  const response = await fetch(`${aiBaseUrl()}/api/ai/memories/settings`, {
+    method: 'PUT',
+    headers: { ...aiHeaders(accessToken), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled })
+  })
+  if (!response.ok) throw new Error(await aiError(response, '保存记忆开关失败'))
+  const payload = await response.json() as { item: AiMemorySettings }
+  return payload.item
+}
+
+/** 列出当前账号的长期记忆，可按类型或正文关键字过滤。 */
+export async function listAiMemories(
+  options: { kind?: string; keyword?: string } = {},
+  accessToken?: string
+): Promise<AiMemory[]> {
+  if (!accessToken) return []
+  const query = new URLSearchParams()
+  if (options.kind) query.set('kind', options.kind)
+  if (options.keyword) query.set('keyword', options.keyword)
+  const suffix = query.toString() ? `?${query.toString()}` : ''
+  const response = await fetch(`${aiBaseUrl()}/api/ai/memories${suffix}`, {
+    headers: aiHeaders(accessToken)
+  })
+  if (!response.ok) throw new Error(await aiError(response, '加载长期记忆失败'))
+  const payload = await response.json() as { items: AiMemory[] }
+  return payload.items
+}
+
+/** 手动新增一条长期记忆，正文由后端做长度与敏感信息校验。 */
+export async function createAiMemory(
+  payload: { kind: AiMemoryKind; content: string },
+  accessToken?: string
+): Promise<AiMemory> {
+  if (!accessToken) throw new Error('登录状态已失效，请重新登录')
+  const response = await fetch(`${aiBaseUrl()}/api/ai/memories`, {
+    method: 'POST',
+    headers: { ...aiHeaders(accessToken), 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  })
+  if (!response.ok) throw new Error(await aiError(response, '新增长期记忆失败'))
+  const body = await response.json() as { item: AiMemory }
+  return body.item
+}
+
+/** 编辑自己的长期记忆；正文变化时后端会重新生成向量。 */
+export async function updateAiMemory(
+  memoryId: string,
+  payload: { kind?: AiMemoryKind; content?: string },
+  accessToken?: string
+): Promise<AiMemory> {
+  if (!accessToken) throw new Error('登录状态已失效，请重新登录')
+  const response = await fetch(
+    `${aiBaseUrl()}/api/ai/memories/${encodeURIComponent(memoryId)}`,
+    {
+      method: 'PUT',
+      headers: { ...aiHeaders(accessToken), 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }
+  )
+  if (!response.ok) throw new Error(await aiError(response, '编辑长期记忆失败'))
+  const body = await response.json() as { item: AiMemory }
+  return body.item
+}
+
+/** 按 ID 删除自己的一条长期记忆。 */
+export async function deleteAiMemory(
+  memoryId: string,
+  accessToken?: string
+): Promise<void> {
+  if (!accessToken) throw new Error('登录状态已失效，请重新登录')
+  const response = await fetch(
+    `${aiBaseUrl()}/api/ai/memories/${encodeURIComponent(memoryId)}`,
+    { method: 'DELETE', headers: aiHeaders(accessToken) }
+  )
+  if (!response.ok) throw new Error(await aiError(response, '删除长期记忆失败'))
+}
+
+/** 清空全部记忆，或按关键字批量清理匹配内容，返回删除条数。 */
+export async function clearAiMemories(
+  options: { keyword?: string } = {},
+  accessToken?: string
+): Promise<number> {
+  if (!accessToken) throw new Error('登录状态已失效，请重新登录')
+  const query = options.keyword
+    ? `?keyword=${encodeURIComponent(options.keyword)}`
+    : ''
+  const response = await fetch(`${aiBaseUrl()}/api/ai/memories${query}`, {
+    method: 'DELETE',
+    headers: aiHeaders(accessToken)
+  })
+  if (!response.ok) throw new Error(await aiError(response, '清空长期记忆失败'))
+  const payload = await response.json() as { deleted: number }
+  return payload.deleted
+}
+
+/** 客服查看转人工队列；非管理员只返回本部门记录。 */
+export async function listAiHandoffQueue(
+  options: { status?: string; department?: string } = {},
+  accessToken?: string
+): Promise<AiHandoffQueue> {
+  if (!accessToken) throw new Error('登录状态已失效，请重新登录')
+  const query = new URLSearchParams()
+  if (options.status) query.set('status', options.status)
+  if (options.department) query.set('department', options.department)
+  const suffix = query.toString() ? `?${query.toString()}` : ''
+  const response = await fetch(`${aiBaseUrl()}/api/ai/handoffs/queue${suffix}`, {
+    headers: aiHeaders(accessToken)
+  })
+  if (!response.ok) throw new Error(await aiError(response, '加载转人工队列失败'))
+  return response.json() as Promise<AiHandoffQueue>
+}
+
+/** 读取转人工详情与检查点信息，用于回复前确认上下文是否还在。 */
+export async function getAiHandoff(
+  handoffId: string,
+  accessToken?: string
+): Promise<{ item: AiHandoff; checkpoint: AiHandoffCheckpoint }> {
+  if (!accessToken) throw new Error('登录状态已失效，请重新登录')
+  const response = await fetch(
+    `${aiBaseUrl()}/api/ai/handoffs/${encodeURIComponent(handoffId)}`,
+    { headers: aiHeaders(accessToken) }
+  )
+  if (!response.ok) throw new Error(await aiError(response, '加载转人工详情失败'))
+  return response.json() as Promise<{ item: AiHandoff; checkpoint: AiHandoffCheckpoint }>
+}
+
+/** 客服提交人工回复并恢复暂停的会话，返回最终回答与更新后的记录。 */
+export async function replyAiHandoff(
+  handoffId: string,
+  reply: string,
+  accessToken?: string
+): Promise<{ item: AiHandoff; reply: string }> {
+  if (!accessToken) throw new Error('登录状态已失效，请重新登录')
+  const response = await fetch(
+    `${aiBaseUrl()}/api/ai/handoffs/${encodeURIComponent(handoffId)}/reply`,
+    {
+      method: 'POST',
+      headers: { ...aiHeaders(accessToken), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reply })
+    }
+  )
+  if (!response.ok) throw new Error(await aiError(response, '提交人工回复失败'))
+  return response.json() as Promise<{ item: AiHandoff; reply: string }>
 }

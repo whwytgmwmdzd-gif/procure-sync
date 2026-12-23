@@ -56,6 +56,18 @@
             </svg>
           </button>
           <button
+            type="button"
+            class="ai-header-icon"
+            aria-label="长期记忆"
+            title="长期记忆"
+            @click="openMemoryDialog"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 4a4 4 0 0 1 4 4v.4a3.6 3.6 0 0 1 2.4 3.4c0 1.3-.7 2.4-1.7 3.1A3.6 3.6 0 0 1 13 19h-1a4 4 0 0 1-4-4 4 4 0 0 1-2.2-3.6A3.6 3.6 0 0 1 8 7.6V8a4 4 0 0 1 4-4Z" />
+              <path d="M9 10h6M9 13.5h4" />
+            </svg>
+          </button>
+          <button
             v-if="!standalone"
             type="button"
             class="ai-header-icon ai-fullscreen"
@@ -184,6 +196,18 @@
               <button type="button" class="ai-link" @click="retry(index)">重新生成草案</button>
             </p>
           </div>
+          <div v-if="message.handoff" class="ai-handoff-card" role="status">
+            <div class="ai-handoff-head">
+              <strong>已转人工</strong>
+              <small>{{ message.handoff.status_label || handoffStatusLabel(message.handoff.status) }}</small>
+            </div>
+            <p class="ai-handoff-meta">
+              {{ message.handoff.reason_label || message.handoff.reason }}
+              <span v-if="message.handoff.department"> · {{ message.handoff.department }}</span>
+            </p>
+            <p v-if="message.handoff.summary" class="ai-handoff-summary">{{ message.handoff.summary }}</p>
+            <small>上下文已保留在检查点，人工回复后会写入本会话历史。</small>
+          </div>
           <p v-if="message.confirmedRequest" class="ai-success">
             已完成{{ message.confirmedLabel || '采购申请创建' }}
             {{ message.confirmedRequest.requestNo }}（{{ statusLabel(message.confirmedRequest.status) }}）。
@@ -205,6 +229,9 @@
               <span>{{ Math.round(source.similarity * 100) }}%</span>
             </li>
           </ul>
+          <small v-if="message.memoryCount" class="ai-memory-note">
+            已参考 {{ message.memoryCount }} 条长期记忆
+          </small>
           <div
             v-if="message.role === 'assistant' && message.content && accessToken()"
             class="ai-feedback"
@@ -287,6 +314,82 @@
         </el-button>
       </template>
     </el-dialog>
+    <el-dialog
+      v-model="memoryDialog.visible"
+      title="长期记忆"
+      width="min(560px, 94vw)"
+      append-to-body
+      destroy-on-close
+    >
+      <div class="ai-memory-head">
+        <div>
+          <strong>启用长期记忆</strong>
+          <small>关闭后不再检索注入，也不会自动写入；已有记忆仍保留并可删除。</small>
+        </div>
+        <el-switch
+          v-model="memoryDialog.enabled"
+          :loading="memorySaving"
+          aria-label="启用长期记忆"
+          @change="saveMemorySwitch"
+        />
+      </div>
+      <p v-if="memoryDialog.error" class="ai-error" role="alert">{{ memoryDialog.error }}</p>
+      <form class="ai-memory-form" @submit.prevent="submitMemory">
+        <el-select v-model="memoryDialog.kind" aria-label="记忆类型">
+          <el-option
+            v-for="option in AI_MEMORY_KINDS"
+            :key="option.value"
+            :label="option.label"
+            :value="option.value"
+          />
+        </el-select>
+        <el-input
+          v-model="memoryDialog.content"
+          type="textarea"
+          :rows="2"
+          maxlength="500"
+          show-word-limit
+          placeholder="例如：采购申请默认走加急审批"
+        />
+        <el-button type="primary" native-type="submit" :loading="memorySaving">
+          添加
+        </el-button>
+      </form>
+      <div class="ai-memory-tools">
+        <el-input v-model="memoryDialog.keyword" placeholder="按关键词清理" clearable />
+        <el-button :disabled="!memoryDialog.keyword.trim() || memorySaving" @click="clearMemoryByKeyword">
+          清理匹配项
+        </el-button>
+        <el-button type="danger" plain :disabled="!memoryItems.length || memorySaving" @click="clearAllMemories">
+          清空全部
+        </el-button>
+      </div>
+      <p v-if="memoryLoading" class="ai-memory-empty">正在加载长期记忆…</p>
+      <p v-else-if="!memoryItems.length" class="ai-memory-empty">
+        还没有长期记忆，可在上方手动添加，或直接对助手说“记住我的偏好”。
+      </p>
+      <ul v-else class="ai-memory-list">
+        <li v-for="item in memoryItems" :key="item.id">
+          <div>
+            <span class="ai-memory-kind">{{ item.kind_label }}</span>
+            <p>{{ item.content }}</p>
+            <small>
+              {{ item.source === 'agent' ? '助手写入' : '手动添加' }}
+              · {{ formatMemoryTime(item.updated_at) }}
+            </small>
+          </div>
+          <button
+            type="button"
+            class="ai-memory-remove"
+            :aria-label="`删除记忆：${item.content}`"
+            title="删除这条记忆"
+            @click="removeMemory(item)"
+          >
+            ×
+          </button>
+        </li>
+      </ul>
+    </el-dialog>
   </Teleport>
 </template>
 
@@ -296,18 +399,28 @@ import { ElMessage } from 'element-plus'
 
 import {
   AI_FEEDBACK_REASONS,
+  AI_MEMORY_KINDS,
   cancelAiDraft,
+  clearAiMemories,
   confirmAiDraft,
+  createAiMemory,
   deleteAiConversation,
+  deleteAiMemory,
   getAiConversation,
-  listMyAiFeedback,
+  getAiMemorySettings,
   listAiConversations,
+  listAiMemories,
+  listMyAiFeedback,
   revokeAiFeedback,
   saveAiFeedback,
+  saveAiMemorySettings,
   streamAiChat,
   type AiConversationSummary,
   type AiFeedbackReason,
+  type AiHandoff,
   type AiMessage,
+  type AiMemory,
+  type AiMemoryKind,
   type AiToolResultEvent
 } from '@/api/ai'
 import { useUserStore } from '@/stores/user'
@@ -396,6 +509,34 @@ const activeFeedback = computed(() => {
   const message = messages.value[feedbackDialog.value.messageIndex]
   return message?.feedback
 })
+/** 长期记忆弹窗状态；打开时再按需读取开关和列表。 */
+const memoryDialog = ref<{
+  /** 弹窗是否显示。 */
+  visible: boolean
+  /** 当前开关状态，与服务端保持同步。 */
+  enabled: boolean
+  /** 手动新增时选择的记忆类型。 */
+  kind: AiMemoryKind
+  /** 手动新增的正文。 */
+  content: string
+  /** 按关键词清理的输入。 */
+  keyword: string
+  /** 弹窗内展示的可读错误。 */
+  error: string
+}>({
+  visible: false,
+  enabled: true,
+  kind: 'preference',
+  content: '',
+  keyword: '',
+  error: ''
+})
+/** 当前账号的长期记忆列表，只在本账号内展示。 */
+const memoryItems = ref<AiMemory[]>([])
+/** 记忆列表加载状态。 */
+const memoryLoading = ref(false)
+/** 开关切换或记忆增删期间禁用重复点击。 */
+const memorySaving = ref(false)
 /** 流式追加后保持视口跟随最新消息。 */
 const messagesElement = ref<HTMLElement | null>(null)
 /** 当前登录态，工具调用需要把令牌转发给 AI 服务。 */
@@ -588,6 +729,8 @@ function toolDetail(result: AiToolResultEvent): string {
   if (result.name === 'get_purchase_request_status') {
     return `当前状态：${String(data.status_label ?? '未知')}`
   }
+  if (result.name === 'remember_user_memory') return '已保存到长期记忆'
+  if (result.name === 'request_human_handoff') return '已转人工处理'
   if (result.confirmation) return '已生成草案，等待确认'
   return `已完成（${result.duration_ms} 毫秒）`
 }
@@ -610,6 +753,151 @@ function handoffMessage(reasons?: string[]): string {
   return details
     ? `建议采购员复核后再确认创建：${details}。`
     : '建议采购员复核后再确认创建。'
+}
+
+/** 把记忆更新时间格式化为本地日期与时间。 */
+function formatMemoryTime(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  }).format(date)
+}
+
+/** 转人工状态中文名，聊天卡片在后端未回传标签时使用。 */
+function handoffStatusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    waiting_human: '等待人工',
+    resumed: '正在恢复',
+    closed: '已处理'
+  }
+  return labels[status] || status
+}
+
+/** 打开长期记忆弹窗并加载当前开关与列表。 */
+function openMemoryDialog(): void {
+  if (!accessToken()) {
+    ElMessage.warning('请先登录后再管理长期记忆')
+    return
+  }
+  memoryDialog.value.visible = true
+  void loadMemories()
+}
+
+/** 并行读取开关与列表；失败只影响弹窗内容，不影响对话。 */
+async function loadMemories(): Promise<void> {
+  memoryLoading.value = true
+  memoryDialog.value.error = ''
+  try {
+    const [settings, items] = await Promise.all([
+      getAiMemorySettings(accessToken()),
+      listAiMemories({}, accessToken())
+    ])
+    memoryDialog.value.enabled = settings.enabled
+    memoryItems.value = items
+  } catch (cause) {
+    memoryDialog.value.error = cause instanceof Error ? cause.message : '加载长期记忆失败'
+  } finally {
+    memoryLoading.value = false
+  }
+}
+
+/** 保存用户级开关；关闭只停止注入与自动写入，不删除已有记忆。 */
+async function saveMemorySwitch(value: boolean | string | number): Promise<void> {
+  const enabled = Boolean(value)
+  if (memorySaving.value) return
+  memorySaving.value = true
+  memoryDialog.value.error = ''
+  try {
+    const settings = await saveAiMemorySettings(enabled, accessToken())
+    memoryDialog.value.enabled = settings.enabled
+    ElMessage.success(settings.enabled ? '已启用长期记忆' : '已关闭长期记忆，已有内容仍保留')
+  } catch (cause) {
+    // 保存失败时把开关拨回原状态，避免界面与服务端状态不一致。
+    memoryDialog.value.enabled = !enabled
+    memoryDialog.value.error = cause instanceof Error ? cause.message : '保存记忆开关失败'
+  } finally {
+    memorySaving.value = false
+  }
+}
+
+/** 手动新增一条长期记忆，重复内容由后端合并为同一条。 */
+async function submitMemory(): Promise<void> {
+  const content = memoryDialog.value.content.trim()
+  if (!content || memorySaving.value) return
+  memorySaving.value = true
+  memoryDialog.value.error = ''
+  try {
+    const item = await createAiMemory(
+      { kind: memoryDialog.value.kind, content },
+      accessToken()
+    )
+    memoryItems.value = [
+      item,
+      ...memoryItems.value.filter((existing) => existing.id !== item.id)
+    ]
+    memoryDialog.value.content = ''
+    ElMessage.success('已添加长期记忆')
+  } catch (cause) {
+    memoryDialog.value.error = cause instanceof Error ? cause.message : '新增长期记忆失败'
+  } finally {
+    memorySaving.value = false
+  }
+}
+
+/** 删除单条记忆，操作前二次确认避免误删。 */
+async function removeMemory(item: AiMemory): Promise<void> {
+  if (memorySaving.value) return
+  if (!window.confirm(`删除这条长期记忆？\n${item.content}`)) return
+  memorySaving.value = true
+  memoryDialog.value.error = ''
+  try {
+    await deleteAiMemory(item.id, accessToken())
+    memoryItems.value = memoryItems.value.filter((existing) => existing.id !== item.id)
+    ElMessage.success('已删除该记忆')
+  } catch (cause) {
+    memoryDialog.value.error = cause instanceof Error ? cause.message : '删除长期记忆失败'
+  } finally {
+    memorySaving.value = false
+  }
+}
+
+/** 按关键词清理匹配的记忆，保留其他内容。 */
+async function clearMemoryByKeyword(): Promise<void> {
+  const keyword = memoryDialog.value.keyword.trim()
+  if (!keyword || memorySaving.value) return
+  memorySaving.value = true
+  memoryDialog.value.error = ''
+  try {
+    const deleted = await clearAiMemories({ keyword }, accessToken())
+    memoryDialog.value.keyword = ''
+    await loadMemories()
+    ElMessage.success(`已清理 ${deleted} 条匹配记忆`)
+  } catch (cause) {
+    memoryDialog.value.error = cause instanceof Error ? cause.message : '清理长期记忆失败'
+  } finally {
+    memorySaving.value = false
+  }
+}
+
+/** 清空当前账号全部记忆，操作不可恢复。 */
+async function clearAllMemories(): Promise<void> {
+  if (memorySaving.value || !memoryItems.value.length) return
+  if (!window.confirm('清空全部长期记忆？该操作不可恢复。')) return
+  memorySaving.value = true
+  memoryDialog.value.error = ''
+  try {
+    const deleted = await clearAiMemories({}, accessToken())
+    memoryItems.value = []
+    ElMessage.success(`已清空 ${deleted} 条长期记忆`)
+  } catch (cause) {
+    memoryDialog.value.error = cause instanceof Error ? cause.message : '清空长期记忆失败'
+  } finally {
+    memorySaving.value = false
+  }
 }
 
 /** 按错误责任方给出下一步动作：用户可改、上游可等、权限需换账号。 */
@@ -774,6 +1062,14 @@ async function runTurn(index: number): Promise<void> {
           warning.value = text
           message.warning = text
         },
+        onMemory: (summary) => {
+          // 只记录命中条数，用于轻量提示，不在前端展开记忆原文。
+          message.memoryCount = summary.used ? summary.count : undefined
+        },
+        onHandoff: (handoff) => {
+          message.handoff = handoff
+          scrollToBottom()
+        },
         onToolCall: (call) => {
           message.tools ??= []
           message.tools.push({
@@ -842,6 +1138,8 @@ async function retry(index: number): Promise<void> {
   message.confirmError = ''
   message.confirmation = undefined
   message.feedback = undefined
+  message.handoff = undefined
+  message.memoryCount = undefined
   await runTurn(index)
 }
 
@@ -1021,6 +1319,28 @@ onBeforeUnmount(() => {
 .ai-feedback button.active { border-color: color-mix(in srgb, var(--ps-mint-strong) 45%, var(--ps-line)); background: var(--ps-mint-soft); color: var(--ps-mint-strong); font-weight: 600; }
 .ai-feedback button:disabled { opacity: .5; cursor: not-allowed; }
 .ai-feedback small { color: var(--ps-muted); font-size: 11px; }
+.ai-memory-note { display: block; margin-top: 6px; color: var(--ps-muted); font-size: 11px; }
+.ai-handoff-card { margin-top: 10px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--ps-mint-strong) 38%, var(--ps-line)); border-radius: 10px; background: var(--ps-mint-soft); }
+.ai-handoff-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ai-handoff-head small { color: var(--ps-mint-strong); font-size: 11px; }
+.ai-handoff-meta { margin: 6px 0 0; color: var(--ps-text); font-size: 12px; }
+.ai-handoff-summary { margin: 6px 0; color: var(--ps-muted); font-size: 12px; line-height: 1.6; }
+.ai-handoff-card > small { color: var(--ps-muted); font-size: 11px; }
+.ai-memory-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 12px; }
+.ai-memory-head strong { display: block; color: var(--ps-ink); font-size: 14px; }
+.ai-memory-head small { display: block; margin-top: 3px; color: var(--ps-muted); font-size: 12px; line-height: 1.5; }
+.ai-memory-form { display: grid; grid-template-columns: 128px 1fr auto; align-items: start; gap: 8px; }
+.ai-memory-tools { display: flex; align-items: center; gap: 8px; margin: 10px 0 12px; }
+.ai-memory-tools :deep(.el-input) { flex: 1; }
+.ai-memory-empty { margin: 8px 0; color: var(--ps-muted); font-size: 13px; }
+.ai-memory-list { max-height: 280px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.ai-memory-list li { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 9px 2px; border-top: 1px dashed var(--ps-line); }
+.ai-memory-list li:first-child { border-top: 0; }
+.ai-memory-kind { display: inline-block; padding: 1px 7px; border-radius: 999px; background: var(--ps-mint-soft); color: var(--ps-mint-strong); font-size: 11px; font-weight: 600; }
+.ai-memory-list p { margin: 5px 0 3px; color: var(--ps-text); font-size: 13px; line-height: 1.55; word-break: break-word; }
+.ai-memory-list small { color: var(--ps-muted); font-size: 11px; }
+.ai-memory-remove { flex: none; width: 26px; height: 26px; padding: 0; border: 1px solid var(--ps-line); border-radius: 8px; background: transparent; color: var(--ps-muted); font-size: 16px; line-height: 1; cursor: pointer; }
+.ai-memory-remove:hover { border-color: var(--el-color-danger); color: var(--el-color-danger); }
 .ai-feedback-dialog__hint { margin: 0 0 12px; color: var(--ps-muted); font-size: 13px; }
 .ai-feedback-dialog__reasons { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 14px; }
 .ai-hint { color: var(--ps-muted); font-size: 14px; }
@@ -1045,5 +1365,6 @@ onBeforeUnmount(() => {
 :global(html[data-theme='dark'] .ai-confirm td) { border-bottom-color: #483c24; }
 :global(html[data-theme='dark'] .ai-confirm-head small),
 :global(html[data-theme='dark'] .ai-confirm-total) { color: #eebf68; }
+@media (max-width: 560px) { .ai-memory-form { grid-template-columns: 1fr; } }
 @media (max-width: 480px) { .ai-panel { right: 12px; bottom: 12px; width: calc(100vw - 24px); height: min(640px, calc(100dvh - 24px)); } .ai-panel.is-standalone { right: auto; bottom: auto; width: 100%; height: 100%; border-radius: 16px; } .ai-panel.is-standalone .ai-messages, .ai-panel.is-standalone .ai-form { padding-right: 12px; padding-left: 12px; } .ai-launcher { right: 16px; bottom: max(16px, env(safe-area-inset-bottom)); width: 54px; height: 54px; border-radius: 17px; } }
 </style>

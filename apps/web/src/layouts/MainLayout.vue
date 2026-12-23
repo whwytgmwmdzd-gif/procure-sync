@@ -80,6 +80,7 @@ import {
   Moon,
   OfficeBuilding,
   Reading,
+  Service,
   Setting,
   ShoppingCart,
   Stamp,
@@ -172,7 +173,8 @@ const navigation = computed(() => {
         ...(userStore.can('settings:view') ? [item('/material-options', Setting)] : []),
         ...(userStore.isAdmin ? [item('/ai/observability', DataAnalysis)] : []),
         ...(userStore.isAdmin ? [item('/ai/tools', Tools)] : []),
-        ...(userStore.isAdmin ? [item('/ai/audit', DocumentChecked)] : [])
+        ...(userStore.isAdmin ? [item('/ai/audit', DocumentChecked)] : []),
+        ...(userStore.can('approvals:view') ? [item('/ai/handoffs', Service)] : [])
       ]
     }
   ]

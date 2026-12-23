@@ -35,6 +35,7 @@
             终态 {{ formatNumber(summary?.runs.terminal) }}
             · 失败 {{ formatNumber(summary?.runs.failed) }}
             · 等待 {{ formatNumber(summary?.runs.waiting_confirmation) }}
+            · 转人工 {{ formatNumber(summary?.runs.waiting_handoff) }}
           </small>
         </article>
         <article class="metric-card">
