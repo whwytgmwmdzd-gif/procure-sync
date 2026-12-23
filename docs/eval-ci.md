@@ -74,8 +74,8 @@ Actions Artifact 上传。详细逐用例报告仍由原脚本维护：
 | Job | 内容 |
 | --- | --- |
 | `ai` | Python 3.11；ruff、pytest、20 条 mock 评估、hash-v1 离线检索与阈值 |
-| `web` | Node 20 + pnpm 11.27.1；`vue-tsc --noEmit` 与 Vite 生产构建 |
-| `api` | Node 20 + pnpm；`tsc --noEmit`、`prisma generate` 与 Nest 生产构建 |
+| `web` | Node 22.13 + pnpm 11.27.1；`vue-tsc --noEmit` 与 Vite 生产构建 |
+| `api` | Node 22.13 + pnpm；`tsc --noEmit`、`prisma generate` 与 Nest 生产构建 |
 | `compose` | 主栈、n8n 本地栈、n8n 服务器栈 `docker compose config --quiet` |
 | `real-model-eval` | 仅手动勾选 `run_real_eval` 时运行；默认 3 条/层，上传 Markdown/JSON |
 

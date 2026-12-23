@@ -28,7 +28,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: "20"
+  # pnpm 11.27.1 的 engines 要求 Node >=22.13。
+  NODE_VERSION: "22.13.0"
   PNPM_VERSION: "11.27.1"
   PYTHON_VERSION: "3.11"
 
