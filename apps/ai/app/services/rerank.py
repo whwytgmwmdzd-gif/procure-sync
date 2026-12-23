@@ -207,9 +207,10 @@ class LocalCrossEncoderReranker:
         top_k: int,
     ) -> list[dict[str, Any]]:
         """在独立线程内批量推理，避免长 CPU 计算阻塞事件循环。"""
+        # 先校验模型目录与可选依赖，缺失时交给 rerank_hits 回退，不提前导入 numpy。
+        tokenizer, session = self._load()
         import numpy as np
 
-        tokenizer, session = self._load()
         input_names = {item.name for item in session.get_inputs()}
         scores: list[float] = []
         documents = [str(item.get("content") or "") for item in candidates]
