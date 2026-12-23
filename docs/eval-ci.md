@@ -104,6 +104,14 @@ Actions Artifact 上传。详细逐用例报告仍由原脚本维护：
 | API `prisma generate` | 本机因运行中服务锁定 Windows 引擎 DLL 报 EPERM；临时输出目录生成通过，CI 全新环境执行完整命令 |
 | Compose 三套配置 | 通过 |
 
+### GitHub Actions 实跑
+
+- 运行 `51218705374`，HEAD `010beb5`，事件 `push`，总状态 `success`。
+- `AI lint、测试与离线评测`、`Web 类型检查与生产构建`、`API 类型检查与生产构建`、
+  `Docker Compose 配置校验` 全部通过；`真实模型回归（手动）` 按设计跳过。
+- 首轮实跑发现并修复了三个 CI 环境问题：pnpm 11.27.1 需要 Node ≥22.13、
+  API 类型检查前必须先生成 Prisma Client、缺少可选精排依赖时应在导入 numpy 前回退 RRF。
+
 ## 局限
 
 - 离线 hash 指标只适合回归脚本与阈值机制，不能用于比较模型或宣布检索效果提升。

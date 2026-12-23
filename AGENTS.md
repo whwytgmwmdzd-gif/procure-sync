@@ -432,4 +432,4 @@ packages/shared     前后端共享的 DTO 类型（仅类型，不含运行时�
 ### 评测回归与 CI
 - 任务拆分：先把检索与答案脚本抽成可复用函数，再新增统一入口汇总 mock、检索、答案与真实模型层，随后补阈值/报告单测和 GitHub Actions，最后完成本地构建、Compose 校验与文档。
 - AI 生成：`scripts/eval_suite.py`、`rag_eval.run_evaluation()`、`rag_answer_eval.run_evaluation()`、`run_eval.run_case()` 的真实模型参数、`tests/test_eval_suite.py`、`.github/workflows/ci.yml`、`docs/eval-ci.md` 与固定路径 `docs/eval-summary.md` / `docs/eval-summary.json`。
-- 审查修改：修正 baseline 报告误标“已启用改写/精排”的口径；真实模式缺模型时明确返回 2，答案层拒绝 mock，答案调用失败与 Agent 执行错误均进入硬性检查；实测 `ruff`、`pytest` `108 passed, 7 skipped`、20 条 mock `20/20`、hash 检索四项阈值、Web/API 类型检查与构建、Compose 三套配置通过；本机完整 `prisma generate` 仍受运行中服务 EPERM 限制，改用临时输出目录验证 schema 生成，CI 全新环境执行完整命令，Actions 实际触发结果待推送后核对。
+- 审查修改：修正 baseline 报告误标“已启用改写/精排”的口径；真实模式缺模型时明确返回 2，答案层拒绝 mock，答案调用失败与 Agent 执行错误均进入硬性检查；Linux Python 3.11 容器复现出可选 `numpy` 导入早于模型目录校验的问题，已改为先校验再导入。实测 `ruff`、`pytest` `108 passed, 7 skipped`、20 条 mock `20/20`、hash 检索四项阈值、Web/API 类型检查与构建、Compose 三套配置通过；GitHub Actions run `51218705374`（HEAD `010beb5`）四个默认 job 全部成功，真实模型 job 按设计跳过。

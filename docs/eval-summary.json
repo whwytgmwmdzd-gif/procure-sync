@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-23T09:16:31+08:00",
-  "git_commit": "beaef3c",
+  "generated_at": "2026-12-23T09:33:15+08:00",
+  "git_commit": "010beb5",
   "mode": "mock",
-  "duration_seconds": 2.12,
+  "duration_seconds": 2.01,
   "options": {
     "layers": [
       "agent",
@@ -53,8 +53,8 @@
           "mrr": 0.4313,
           "ndcg@3": 0.4281,
           "ndcg@5": 0.4281,
-          "elapsed_seconds": 0.55,
-          "per_query_ms": 6.9,
+          "elapsed_seconds": 0.53,
+          "per_query_ms": 6.6,
           "rewrite_fallbacks": 0,
           "rerank_fallbacks": 0,
           "categories": {
