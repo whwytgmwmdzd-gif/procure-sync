@@ -1,0 +1,201 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-23T09:16:31+08:00",
+  "git_commit": "beaef3c",
+  "mode": "mock",
+  "duration_seconds": 2.12,
+  "options": {
+    "layers": [
+      "agent",
+      "retrieval"
+    ],
+    "limit": 0,
+    "timeout_seconds": 45.0,
+    "embedding": "hash",
+    "retrieval_modes": [
+      "baseline"
+    ],
+    "refresh_rewrites": false,
+    "retrieval_metric_mode": "baseline"
+  },
+  "thresholds": {
+    "agent_success_rate": 100.0,
+    "retrieval": {
+      "recall@3": 0.4,
+      "recall@5": 0.4,
+      "mrr": 0.4,
+      "ndcg@5": 0.4
+    },
+    "answer_baseline_rate": null,
+    "answer_full_rate": null
+  },
+  "layers": {
+    "agent": {
+      "case_count": 20,
+      "passed": 20,
+      "success_rate": 100.0,
+      "execution_error_count": 0,
+      "execution_errors": [],
+      "failures": []
+    },
+    "retrieval": {
+      "document_count": 42,
+      "chunk_count": 49,
+      "query_count": 80,
+      "provider_identity": "hash-v1:1024",
+      "rewrite_note": "本次未启用（仅运行 baseline 等单查询模式）",
+      "rerank_note": "本次未启用",
+      "metric_mode": "baseline",
+      "modes": {
+        "baseline": {
+          "recall@3": 0.4313,
+          "recall@5": 0.4313,
+          "mrr": 0.4313,
+          "ndcg@3": 0.4281,
+          "ndcg@5": 0.4281,
+          "elapsed_seconds": 0.55,
+          "per_query_ms": 6.9,
+          "rewrite_fallbacks": 0,
+          "rerank_fallbacks": 0,
+          "categories": {
+            "single_turn": {
+              "recall@3": 0.6,
+              "recall@5": 0.6,
+              "mrr": 0.5875,
+              "ndcg@3": 0.5908,
+              "ndcg@5": 0.5908
+            },
+            "keyword": {
+              "recall@3": 0.4,
+              "recall@5": 0.4,
+              "mrr": 0.4,
+              "ndcg@3": 0.4,
+              "ndcg@5": 0.4
+            },
+            "multi_turn": {
+              "recall@3": 0.0,
+              "recall@5": 0.0,
+              "mrr": 0.0,
+              "ndcg@3": 0.0,
+              "ndcg@5": 0.0
+            },
+            "cross_doc": {
+              "recall@3": 0.45,
+              "recall@5": 0.45,
+              "mrr": 0.5,
+              "ndcg@3": 0.4613,
+              "ndcg@5": 0.4613
+            }
+          }
+        }
+      }
+    }
+  },
+  "checks": [
+    {
+      "layer": "agent",
+      "name": "用例数",
+      "actual": 20,
+      "comparison": ">=",
+      "threshold": 1,
+      "passed": true
+    },
+    {
+      "layer": "agent",
+      "name": "成功率",
+      "actual": 100.0,
+      "comparison": ">=",
+      "threshold": 100.0,
+      "passed": true
+    },
+    {
+      "layer": "agent",
+      "name": "执行错误",
+      "actual": 0,
+      "comparison": "<=",
+      "threshold": 0,
+      "passed": true
+    },
+    {
+      "layer": "retrieval",
+      "name": "查询数",
+      "actual": 80,
+      "comparison": ">=",
+      "threshold": 1,
+      "passed": true
+    },
+    {
+      "layer": "retrieval",
+      "name": "baseline 指标存在",
+      "actual": true,
+      "comparison": "==",
+      "threshold": true,
+      "passed": true
+    },
+    {
+      "layer": "retrieval",
+      "name": "recall@3",
+      "actual": 0.4313,
+      "comparison": ">=",
+      "threshold": 0.0,
+      "passed": true
+    },
+    {
+      "layer": "retrieval",
+      "name": "recall@3 阈值",
+      "actual": 0.4313,
+      "comparison": ">=",
+      "threshold": 0.4,
+      "passed": true
+    },
+    {
+      "layer": "retrieval",
+      "name": "recall@5",
+      "actual": 0.4313,
+      "comparison": ">=",
+      "threshold": 0.0,
+      "passed": true
+    },
+    {
+      "layer": "retrieval",
+      "name": "recall@5 阈值",
+      "actual": 0.4313,
+      "comparison": ">=",
+      "threshold": 0.4,
+      "passed": true
+    },
+    {
+      "layer": "retrieval",
+      "name": "mrr",
+      "actual": 0.4313,
+      "comparison": ">=",
+      "threshold": 0.0,
+      "passed": true
+    },
+    {
+      "layer": "retrieval",
+      "name": "mrr 阈值",
+      "actual": 0.4313,
+      "comparison": ">=",
+      "threshold": 0.4,
+      "passed": true
+    },
+    {
+      "layer": "retrieval",
+      "name": "ndcg@5",
+      "actual": 0.4281,
+      "comparison": ">=",
+      "threshold": 0.0,
+      "passed": true
+    },
+    {
+      "layer": "retrieval",
+      "name": "ndcg@5 阈值",
+      "actual": 0.4281,
+      "comparison": ">=",
+      "threshold": 0.4,
+      "passed": true
+    }
+  ],
+  "passed": true
+}

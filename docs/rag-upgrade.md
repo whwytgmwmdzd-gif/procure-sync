@@ -198,6 +198,17 @@ baseline 的 Recall@3 为 0.4313、Recall@5 为 0.4313、MRR 为 0.4313、nDCG@5
 不代表真实语义检索质量。上表主结果使用本机 `bge-m3-cpu`，首次运行会写入
 `tests/eval/.cache/`，之后可离线复用。
 
+## 统一入口与 CI
+
+`scripts/eval_suite.py` 复用同一套 Agent、检索和答案评测，支持按 `agent`、`retrieval`、
+`answer` 层面运行，并把 20/20 mock、Recall@3/5、MRR、nDCG@5、答案正确率和阈值检查汇总到
+`docs/eval-summary.md` 与 `docs/eval-summary.json`。mock 固定使用 hash-v1；真实模型通过
+`--mode real` 或 `AI_EVAL_REAL=1` 显式开启，未配置 `AI_LLM_*` 时返回非零退出码。
+
+GitHub Actions 在 push/PR 到 `main` 时运行 ruff、pytest、20 条 mock 评估、离线 hash 检索、
+Web/API 构建与 Compose 配置校验；真实模型回归只允许 `workflow_dispatch` 手动触发并配置
+Secret。评测矩阵、命令、成本控制与 CI job 详见 [docs/eval-ci.md](./eval-ci.md)。
+
 ## 局限与未完成
 
 - `pg_trgm` 在部分 PostgreSQL 实例上不可用，生产词法通道会退化为纯向量；评测中的

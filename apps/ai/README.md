@@ -308,6 +308,25 @@ cd apps/ai
 
 脚本输出成功率并把明细写入 `docs/agent-eval.md`。当前 20/20 通过；真实模型链路另行用登录会话验证，结果记录在 `VERIFICATION.md`。
 
+统一入口 `scripts/eval_suite.py` 可分别运行 Agent、检索与答案层，并汇总 Recall@3、
+Recall@5、MRR、nDCG@5 与答案正确率，默认写入 `docs/eval-summary.md` 和
+`docs/eval-summary.json`。mock 模式固定使用确定性 Agent 与 `hash-v1`，不访问外网；
+真实模型必须显式传入 `--mode real` 或设置 `AI_EVAL_REAL=1`，复用现有 `AI_LLM_*` 配置，
+缺少密钥或模型调用失败会返回非零退出码，不会静默通过。
+
+```powershell
+# Agent 20 条 + 离线 hash 检索，不访问外网
+.venv\Scripts\python scripts/eval_suite.py --mode mock --layers agent,retrieval `
+  --embedding hash --retrieval-modes baseline
+
+# 真实模型小样本回归，显式限制条数与单次超时
+.venv\Scripts\python scripts/eval_suite.py `
+  --mode real --layers agent,retrieval,answer --limit 3 --timeout 60
+```
+
+评测矩阵、成本控制、GitHub Actions job 与真实回归 Secret 说明见
+[docs/eval-ci.md](../../docs/eval-ci.md)。
+
 ## 设计取舍（面试答稿）
 
 **为什么用 LangGraph，而不是 LangChain 全套？**
