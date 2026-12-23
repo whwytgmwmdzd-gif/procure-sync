@@ -63,6 +63,19 @@ PostgreSQL（public 业务表 + ai.tool_traces + ai.confirmations
 
 转人工不再只看金额：金额达到阈值、明细缺少预计单价、存在重复物料、明细超过 5 条或单条数量超过 1000，都会在确认卡片返回 `handoff_required=true` 与 `handoff_reasons`，由前端提示采购员复核。金额阈值由 `AI_HANDOFF_AMOUNT_THRESHOLD` 控制，置 0 只关闭金额条件。
 
+## Skill 模板体系
+
+`apps/ai/app/skills/` 通过仓库版本化的 YAML 模板定义场景级 Skill，内置“采购制度问答”“采购申请助手”“供应商风险分析”三个示例。模板字段包括 `id`、`name`、`description`、`version`、`system_prompt`、`allowed_tools`、`knowledge_scope`、可选 `triggers` / `examples` 与 `enabled`；服务启动时严格校验重复 `id`、未知字段、未知工具和空提示词，非法模板会阻止启动或明确报错，不会静默带病运行。目录可通过 `AI_SKILLS_DIR` 覆盖，默认使用内置目录且按进程缓存。
+
+`GET /api/ai/skills` 返回当前账号可用的启用模板（匿名只返回无需业务工具权限的 Skill，登录后按现有权限矩阵过滤），不返回提示词全文。`POST /api/ai/chat` 可传可选 `skill_id`；不传或为空时保持原提示词、工具列表、检索范围和 SSE 事件完全不变。选择后：
+
+- 基础系统提示词与技能提示词组合，技能指令不得覆盖安全、权限与写操作确认规则；`prompt_version`、运行元数据、模型/检索 span 记录 `skill.<id>@<version>` 与 `skill_id` / `skill_version`，SSE 增加 `skill` 事件。
+- 模型工具列表按 `allowed_tools` 过滤，`ToolRuntime` 执行层二次校验并拦截白名单外工具，返回 `skill_tool_not_allowed` 并写入 `allowed=false` 的审计；`remember_user_memory` 与 `request_human_handoff` 作为会话基础工具始终放行，避免破坏记忆与转人工链路。
+- 知识检索在向量与词法两路召回中叠加 `knowledge_scope`（类别、标签、部门、文档 ID；维度内 OR、维度间 AND），并与 3B 文档发布状态、时间窗及角色/部门鉴权继续按 AND 叠加；技能范围不能授予无权限文档。
+- 未知、停用或当前账号无权的 Skill 在开始 SSE 前分别返回 404 / 403；`AI_AGENT_BACKEND` 非 `python`（如 n8n）时选择 Skill 返回 422，避免绕过约束。MCP 与 A2A 不接收 `skill_id`，继续走原工具与权限链路。
+
+前端 `ai-assistant.vue`（首页/后台浮层与 `/ai` 独立页共用）增加技能下拉、简介、页头“名称 · v版本”标签与消息技能回显，默认“通用（不选技能）”，新建会话重置为通用。本阶段没有 Skill 管理页面或热加载，启停和版本变更通过 YAML 与发布流程完成。字段规范、示例、API、页面入口与局限见 [docs/skills.md](../../docs/skills.md)。
+
 ## 显式偏好
 
 `GET /api/ai/preferences` 与 `PUT /api/ai/preferences` 只保存白名单中的 `response_style`（`concise` / `detailed`）和 `use_markdown`，用于调整回答风格，不推断、不保存供应商、价格、审批结论等业务事实。偏好按登录用户隔离；读取失败时对话继续，不把偏好当作权限或业务依据。
@@ -144,6 +157,7 @@ Linux/macOS 使用 `.venv/bin/python`。也可使用 `uv venv --python 3.11`、`
 | `AI_A2A_USE_KNOWLEDGE_BASE` | `true`；A2A 任务是否复用知识库检索，失败时降级为无引用问答 |
 | `AI_LEGACY_WRITE_DRAFTS_ENABLED` | `false`；n8n 旧多轮写草稿接口默认返回 410，仅迁移排障时临时开启 |
 | `AI_HANDOFF_AMOUNT_THRESHOLD` | `50000`，达到该金额建议转采购员复核；0 关闭金额条件 |
+| `AI_SKILLS_DIR` | 空；Skill 模板目录，留空使用仓库内置 `apps/ai/app/skills`，目录内模板在启动时严格校验 |
 | `VITE_AI_BASE_URL` | 本地前端默认 `http://localhost:8000`；Compose 默认 `/` 走 Nginx 同源代理，属于构建时配置 |
 
 哈希向量仅用于确定性联调，不具备真实语义理解。远程 embedding 请求携带 `model`、`input`、`dimensions`，供应商需支持指定维度。配置残缺或维度不符会报错，不自动降级；更换模型/地址后只搜索同一提供方数据，需重新上传文档。更换维度需显式迁移并重新嵌入，初始化命令会拒绝修改旧向量列。
@@ -207,6 +221,15 @@ curl -N http://localhost:8000/api/ai/chat \
   -H "Authorization: Bearer $TOKEN" \
   -d '{"messages":[{"role":"user","content":"抗磨液压油库存还剩多少，不够的话帮我建一条采购申请"}],"use_knowledge_base":false}'
 
+# 当前账号可用的 Skill 列表；匿名时只返回无需业务工具的公共 Skill
+curl http://localhost:8000/api/ai/skills -H "Authorization: Bearer $TOKEN"
+
+# 指定 Skill 对话：提示词、工具白名单与知识范围在该轮叠加，不传 skill_id 仍为通用助手
+curl -N http://localhost:8000/api/ai/chat \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"messages":[{"role":"user","content":"抗磨液压油库存不够，帮我生成申请"}],"use_knowledge_base":true,"skill_id":"purchase-request-assistant"}'
+
 # 从 tool_result 帧取出 confirmation.token 后确认创建，token 只能用一次
 curl http://localhost:8000/api/ai/confirm \
   -H 'Content-Type: application/json' \
@@ -236,7 +259,8 @@ curl -X PUT http://localhost:8000/api/ai/preferences \
 | 接口 | 成功返回 |
 | --- | --- |
 | `GET /api/ai/health` | `{status, llm_configured, db_ok, checkpoint_ok, version}`；数据库或检查点未初始化时 `degraded` |
-| `POST /api/ai/chat` | `text/event-stream`，依次可能收到 `thread`、`run`、`node`、`sources`、`tool_call`、`tool_result`、`token`、`warning`、`error`、`done`、`message` 事件，最后 `data: [DONE]` |
+| `GET /api/ai/skills` | 当前账号可用的启用 Skill 摘要 `{items: [...]}`，含名称、版本、工具白名单、知识范围摘要与启用状态；不返回提示词全文 |
+| `POST /api/ai/chat` | `text/event-stream`；可选 `skill_id`，选中 Skill 时额外发送 `skill` 事件；依次可能收到 `thread`、`run`、`skill`、`node`、`sources`、`tool_call`、`tool_result`、`token`、`warning`、`error`、`done`、`message` 事件，最后 `data: [DONE]` |
 | `POST /api/ai/confirm` | `{ok, data: {request}, error}`；消费 token 后恢复图并创建申请 |
 | `POST /api/ai/cancel` | `{ok, data: {cancelled}, error}`；消费 token 并取消图中断，不写业务表 |
 | `GET /api/ai/tools` | 管理员工具目录：参数 schema、读写类型、权限、数据范围 `data_scope`、确认要求、超时/重试/熔断与启用状态 |
