@@ -63,6 +63,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: 'AI 运行观测', adminOnly: true }
       },
       {
+        path: '/ai/tools',
+        name: 'ai-tools',
+        component: () => import('@/views/tools/ToolCenterView.vue'),
+        meta: { title: 'AI 工具与回执', adminOnly: true }
+      },
+      {
         path: '/knowledge',
         name: 'knowledge',
         component: () => import('@/views/knowledge/KnowledgeManagementView.vue'),

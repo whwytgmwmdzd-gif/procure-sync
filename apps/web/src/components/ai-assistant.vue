@@ -132,12 +132,16 @@
 
           <div v-if="message.confirmation" class="ai-confirm">
             <div class="ai-confirm-head">
-              <strong>待确认创建</strong>
+              <strong>{{ message.confirmation.draft.action ? '待确认审批' : '待确认创建' }}</strong>
               <small>确认前不会写入系统</small>
             </div>
             <p class="ai-confirm-title">{{ message.confirmation.draft.title }}</p>
-            <p class="ai-confirm-reason">{{ message.confirmation.draft.reason }}</p>
-            <table>
+            <p v-if="message.confirmation.draft.reason" class="ai-confirm-reason">{{ message.confirmation.draft.reason }}</p>
+            <p v-if="message.confirmation.draft.request_no" class="ai-confirm-reason">
+              申请单号：{{ message.confirmation.draft.request_no }}
+              <span v-if="message.confirmation.draft.status_label"> · {{ message.confirmation.draft.status_label }}</span>
+            </p>
+            <table v-if="message.confirmation.draft.items?.length">
               <thead>
                 <tr><th>物料</th><th>数量</th><th>单价</th><th>金额</th></tr>
               </thead>
@@ -153,16 +157,27 @@
                 </tr>
               </tbody>
             </table>
-            <p class="ai-confirm-total">预计合计：{{ formatMoney(message.confirmation.draft.total_amount) }}</p>
+            <p v-if="message.confirmation.draft.total_amount !== undefined" class="ai-confirm-total">
+              预计合计：{{ formatMoney(message.confirmation.draft.total_amount) }}
+            </p>
             <p v-if="message.confirmation.draft.supplier_name" class="ai-confirm-supplier">
               意向供应商：{{ message.confirmation.draft.supplier_name }}
+            </p>
+            <p v-if="message.confirmation.draft.action_label" class="ai-confirm-supplier">
+              审批动作：{{ message.confirmation.draft.action_label }}
+              <span v-if="message.confirmation.draft.applicant"> · 申请人：{{ message.confirmation.draft.applicant }}</span>
+            </p>
+            <p v-if="message.confirmation.draft.comment" class="ai-confirm-reason">
+              审批意见：{{ message.confirmation.draft.comment }}
             </p>
             <p v-if="message.confirmation.handoff_required" class="ai-warning" role="status">
               {{ handoffMessage(message.confirmation.handoff_reasons) }}
             </p>
             <div class="ai-confirm-actions">
               <button type="button" @click="cancelConfirmation(index)">取消</button>
-              <button type="button" :disabled="confirming || loading" @click="confirmDraft(index)">确认创建</button>
+              <button type="button" :disabled="confirming || loading" @click="confirmDraft(index)">
+                {{ message.confirmation.draft.action ? '确认审批' : '确认创建' }}
+              </button>
             </div>
             <p v-if="message.confirmError" class="ai-error" role="alert">
               {{ message.confirmError }}
@@ -170,7 +185,8 @@
             </p>
           </div>
           <p v-if="message.confirmedRequest" class="ai-success">
-            已创建采购申请 {{ message.confirmedRequest.requestNo }}（{{ statusLabel(message.confirmedRequest.status) }}）。
+            已完成{{ message.confirmedLabel || '采购申请创建' }}
+            {{ message.confirmedRequest.requestNo }}（{{ statusLabel(message.confirmedRequest.status) }}）。
           </p>
           <p v-if="message.error" class="ai-error" role="alert">
             {{ message.error }}
@@ -829,21 +845,30 @@ async function retry(index: number): Promise<void> {
   await runTurn(index)
 }
 
-/** 确认创建草案；token 一次性，成功后卡片替换为创建结果。 */
+/** 确认写操作草案；token 一次性，成功后卡片替换为业务回执。 */
 async function confirmDraft(index: number): Promise<void> {
   const message = messages.value[index]
   const confirmation = message?.confirmation
   if (!message || !confirmation || confirming.value || loading.value) return
+  // 审批与创建共用确认结果结构，动作名称只在确认前从草案读取。
+  const actionLabel =
+    confirmation.draft.action_label ||
+    (confirmation.draft.action === 'reject'
+      ? '采购申请驳回'
+      : confirmation.draft.action === 'approve'
+        ? '采购申请审批'
+        : '采购申请创建')
   confirming.value = true
   message.confirmError = ''
   try {
     const request = await confirmAiDraft(confirmation.token, accessToken())
     message.confirmation = undefined
     message.confirmedRequest = request
+    message.confirmedLabel = actionLabel
     messages.value.push({
       id: localMessageId(messages.value.length),
       role: 'assistant',
-      content: `已创建采购申请 ${request.requestNo}，当前状态：${statusLabel(request.status)}。`,
+      content: `已完成${actionLabel} ${request.requestNo}，当前状态：${statusLabel(request.status)}。`,
       runId: message.runId
     })
     scrollToBottom()
@@ -866,7 +891,7 @@ function cancelConfirmation(index: number): void {
   messages.value.push({
     id: localMessageId(messages.value.length),
     role: 'assistant',
-    content: '已取消本次创建，草案不会写入系统。',
+    content: '已取消本次操作，草案不会写入系统。',
     runId: message.runId
   })
   scrollToBottom()

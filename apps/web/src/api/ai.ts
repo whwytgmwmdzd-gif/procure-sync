@@ -94,14 +94,26 @@ export interface AiDraftItem {
 export interface AiDraft {
   /** 申请标题。 */
   title: string
-  /** 申请事由。 */
-  reason: string
+  /** 申请事由；审批草案没有该字段。 */
+  reason?: string
   /** 意向供应商名称。 */
   supplier_name?: string | null
-  /** 明细列表。 */
-  items: AiDraftItem[]
+  /** 明细列表；审批草案没有明细。 */
+  items?: AiDraftItem[]
   /** 预计总金额。 */
-  total_amount: number
+  total_amount?: number
+  /** 审批草案的采购申请单号。 */
+  request_no?: string
+  /** 审批草案动作：approve / reject。 */
+  action?: string
+  /** 审批动作中文名。 */
+  action_label?: string
+  /** 采购申请标题（与采购申请草案共用 title）。 */
+  applicant?: string
+  /** 审批意见。 */
+  comment?: string
+  /** 申请当前状态中文名。 */
+  status_label?: string
 }
 
 /** 写入类工具的一次性确认凭证。 */
@@ -202,6 +214,8 @@ export interface AiMessage {
   error?: string
   /** 确认创建后的结果。 */
   confirmedRequest?: AiCreatedRequest
+  /** 确认完成后的动作名称，创建与审批复用同一结果结构。 */
+  confirmedLabel?: string
   /** 确认创建失败原因。 */
   confirmError?: string
 }

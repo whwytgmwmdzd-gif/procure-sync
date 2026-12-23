@@ -84,6 +84,7 @@ import {
   Stamp,
   Sunny,
   Tickets,
+  Tools,
   UserFilled,
   Wallet
 } from '@element-plus/icons-vue'
@@ -168,7 +169,8 @@ const navigation = computed(() => {
           ? [item('/users', UserFilled)]
           : []),
         ...(userStore.can('settings:view') ? [item('/material-options', Setting)] : []),
-        ...(userStore.isAdmin ? [item('/ai/observability', DataAnalysis)] : [])
+        ...(userStore.isAdmin ? [item('/ai/observability', DataAnalysis)] : []),
+        ...(userStore.isAdmin ? [item('/ai/tools', Tools)] : [])
       ]
     }
   ]
