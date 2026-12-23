@@ -130,12 +130,64 @@ export interface AiCreatedRequest {
   status: string
 }
 
+/** 点踩原因编码，与后端聚合口径和 Bad Case 导出保持一致。 */
+export type AiFeedbackReason =
+  | 'irrelevant'
+  | 'wrong_answer'
+  | 'inaccurate_citation'
+  | 'incomplete'
+  | 'other'
+
+/** 点踩原因的中文选项，弹窗与后端标签保持一致。 */
+export const AI_FEEDBACK_REASONS: Array<{ value: AiFeedbackReason; label: string }> = [
+  /** 回答没有回应实际问题。 */
+  { value: 'irrelevant', label: '答非所问' },
+  /** 回答中的结论或数字错误。 */
+  { value: 'wrong_answer', label: '答案错误' },
+  /** 引用的知识片段与结论不匹配。 */
+  { value: 'inaccurate_citation', label: '引用不准' },
+  /** 缺少必要信息或关键步骤。 */
+  { value: 'incomplete', label: '信息不全' },
+  /** 其他未归类的问题。 */
+  { value: 'other', label: '其他' }
+]
+
+/** 当前用户对一条助手消息的反馈，重复提交时由后端覆盖。 */
+export interface AiFeedback {
+  /** 反馈记录 UUID。 */
+  id: string
+  /** 反馈所属登录账号 ID。 */
+  userId: string
+  /** 关联的 AI 运行 ID，可为空。 */
+  runId: string
+  /** 关联的会话线程标识。 */
+  threadId: string
+  /** 被反馈的助手消息标识。 */
+  messageId: string
+  /** 评价方向：1 点赞，-1 点踩。 */
+  rating: 1 | -1
+  /** 点踩原因编码列表；点赞时为空数组。 */
+  reasons: AiFeedbackReason[]
+  /** 可选文字说明。 */
+  comment: string
+  /** 首次反馈时间。 */
+  createdAt: string
+  /** 最近修改时间。 */
+  updatedAt: string
+}
+
 /** AI 对话消息，历史仅保存在当前浮层内存。 */
 export interface AiMessage {
+  /** 消息标识；新消息流结束后由服务端回填，历史消息使用数据库 UUID。 */
+  id?: string
   /** 消息来源决定模型上下文角色。 */
   role: 'user' | 'assistant'
   /** 纯文本内容，不作为 HTML 渲染。 */
   content: string
+  /** 本轮运行 ID，用于把用户反馈关联到观测时间线。 */
+  runId?: string
+  /** 当前登录用户对该助手消息的反馈。 */
+  feedback?: AiFeedback
   /** 助手回答使用的知识库片段，用户消息不携带。 */
   sources?: AiSource[]
   /** 本消息保存的非致命告警，重新打开历史会话时继续展示。 */
@@ -190,6 +242,10 @@ export interface AiStreamHandlers {
   onContent: (text: string) => void
   /** 收到服务端会话标识，后续轮次回传以复用检查点线程。 */
   onThread?: (threadId: string) => void
+  /** 收到本轮运行标识，用于反馈关联和运行详情跳转。 */
+  onRun?: (runId: string) => void
+  /** 收到助手消息持久化后的稳定 ID。 */
+  onMessage?: (messageId: string) => void
   /** 收到知识库引用。 */
   onSources: (sources: AiSource[]) => void
   /** 收到非致命告警。 */
@@ -226,6 +282,52 @@ function conversationSources(meta: Record<string, unknown>): AiSource[] {
       kind: item.kind === 'business' ? 'business' : 'knowledge'
     }]
   })
+}
+
+/** 把后端反馈字段转换为前端驼峰结构。 */
+function feedbackFromPayload(payload: {
+  id: string
+  user_id: string
+  run_id?: string
+  thread_id?: string
+  message_id: string
+  rating: 1 | -1
+  reasons?: AiFeedbackReason[]
+  comment?: string
+  created_at: string
+  updated_at: string
+}): AiFeedback {
+  return {
+    id: payload.id,
+    userId: payload.user_id,
+    runId: payload.run_id || '',
+    threadId: payload.thread_id || '',
+    messageId: payload.message_id,
+    rating: payload.rating,
+    reasons: payload.reasons || [],
+    comment: payload.comment || '',
+    createdAt: payload.created_at,
+    updatedAt: payload.updated_at
+  }
+}
+
+/** 解析 AI FastAPI 的可读错误，避免把弃用的默认 500 文案直接展示给用户。 */
+async function aiError(response: Response, fallback: string): Promise<string> {
+  try {
+    const body = await response.json() as {
+      detail?: string | Array<{ msg?: string }>
+      message?: string
+    }
+    if (typeof body.detail === 'string') return body.detail
+    if (Array.isArray(body.detail)) {
+      const messages = body.detail.map((item) => item.msg).filter(Boolean)
+      if (messages.length) return messages.join('；')
+    }
+    if (typeof body.message === 'string') return body.message
+  } catch {
+    // 错误响应可能不是 JSON，继续使用稳定兜底文案。
+  }
+  return `${fallback}（${response.status}）`
 }
 
 /** 读取当前登录用户最近的历史会话。 */
@@ -270,6 +372,7 @@ export async function getAiConversation(
     created_at: string
     updated_at: string
     messages: Array<{
+      id: string
       role: 'system' | 'user' | 'assistant' | 'tool'
       content: string
       meta: Record<string, unknown>
@@ -284,8 +387,14 @@ export async function getAiConversation(
     messages: payload.messages
       .filter((message) => message.role === 'user' || message.role === 'assistant')
       .map((message) => ({
+        id: message.id,
         role: message.role as 'user' | 'assistant',
         content: message.content,
+        runId: typeof message.meta.run_id === 'string'
+          ? message.meta.run_id
+          : typeof message.meta.task_id === 'string'
+            ? message.meta.task_id
+            : undefined,
         sources: conversationSources(message.meta),
         warning: typeof message.meta.warning === 'string' ? message.meta.warning : undefined
       }))
@@ -373,6 +482,14 @@ function handleFrame(eventName: string, payload: Record<string, unknown>, handle
     handlers.onThread?.(payload.thread_id)
     return
   }
+  if (eventName === 'run' && typeof payload.run_id === 'string') {
+    handlers.onRun?.(payload.run_id)
+    return
+  }
+  if (eventName === 'message' && typeof payload.id === 'string') {
+    handlers.onMessage?.(payload.id)
+    return
+  }
   if (eventName === 'sources' && Array.isArray(payload.sources)) {
     handlers.onSources(
       payload.sources.map((source: {
@@ -451,4 +568,72 @@ export async function cancelAiDraft(token: string, accessToken?: string): Promis
   if (!response.ok) throw new Error(`取消确认失败（${response.status}）`)
   const payload = await response.json() as { ok: boolean; error?: { message?: string } }
   if (!payload.ok) throw new Error(payload.error?.message || '取消确认失败')
+}
+
+/** 读取当前登录用户在指定会话线程内提交过的反馈，用于历史消息回显。 */
+export async function listMyAiFeedback(
+  threadId: string,
+  accessToken?: string
+): Promise<AiFeedback[]> {
+  if (!accessToken) return []
+  const query = threadId ? `?thread_id=${encodeURIComponent(threadId)}` : ''
+  const response = await fetch(`${aiBaseUrl()}/api/ai/feedback/mine${query}`, {
+    headers: aiHeaders(accessToken)
+  })
+  if (!response.ok) throw new Error(await aiError(response, '加载反馈失败'))
+  const payload = await response.json() as {
+    items: Array<Parameters<typeof feedbackFromPayload>[0]>
+  }
+  return payload.items.map(feedbackFromPayload)
+}
+
+/** 新增或修改当前用户对助手消息的反馈；点踩需至少选择一个原因。 */
+export async function saveAiFeedback(
+  payload: {
+    messageId: string
+    threadId: string
+    runId?: string
+    rating: 1 | -1
+    reasons: AiFeedbackReason[]
+    comment: string
+  },
+  accessToken?: string
+): Promise<AiFeedback> {
+  if (!accessToken) throw new Error('登录状态已失效，请重新登录')
+  const response = await fetch(`${aiBaseUrl()}/api/ai/feedback`, {
+    method: 'POST',
+    headers: {
+      ...aiHeaders(accessToken),
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      message_id: payload.messageId,
+      thread_id: payload.threadId,
+      run_id: payload.runId || null,
+      rating: payload.rating,
+      reasons: payload.reasons,
+      comment: payload.comment
+    })
+  })
+  if (!response.ok) throw new Error(await aiError(response, '保存反馈失败'))
+  const body = await response.json() as {
+    item: Parameters<typeof feedbackFromPayload>[0]
+  }
+  return feedbackFromPayload(body.item)
+}
+
+/** 撤销当前用户对指定助手消息的反馈。 */
+export async function revokeAiFeedback(
+  messageId: string,
+  accessToken?: string
+): Promise<void> {
+  if (!accessToken) throw new Error('登录状态已失效，请重新登录')
+  const response = await fetch(
+    `${aiBaseUrl()}/api/ai/feedback?message_id=${encodeURIComponent(messageId)}`,
+    {
+      method: 'DELETE',
+      headers: aiHeaders(accessToken)
+    }
+  )
+  if (!response.ok) throw new Error(await aiError(response, '撤销反馈失败'))
 }

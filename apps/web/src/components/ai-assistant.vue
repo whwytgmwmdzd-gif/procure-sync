@@ -189,6 +189,35 @@
               <span>{{ Math.round(source.similarity * 100) }}%</span>
             </li>
           </ul>
+          <div
+            v-if="message.role === 'assistant' && message.content && accessToken()"
+            class="ai-feedback"
+            aria-label="回答反馈"
+          >
+            <button
+              type="button"
+              :class="{ active: message.feedback?.rating === 1 }"
+              :aria-pressed="message.feedback?.rating === 1"
+              :disabled="loading || feedbackLoading"
+              title="有帮助"
+              @click="toggleLike(index)"
+            >
+              赞 · 有帮助
+            </button>
+            <button
+              type="button"
+              :class="{ active: message.feedback?.rating === -1 }"
+              :aria-pressed="message.feedback?.rating === -1"
+              :disabled="loading || feedbackLoading"
+              title="点击选择原因，可修改或撤销"
+              @click="openDislikeDialog(index)"
+            >
+              踩 · 待改进
+            </button>
+            <small v-if="message.feedback">
+              {{ message.feedback.rating === 1 ? '已点赞' : '已提交点踩原因' }}
+            </small>
+          </div>
         </article>
         <p v-if="warning" class="ai-warning" role="status">{{ warning }}</p>
       </div>
@@ -202,20 +231,66 @@
         </div>
       </form>
     </section>
+    <el-dialog
+      v-model="feedbackDialog.visible"
+      title="反馈问题"
+      width="min(480px, 92vw)"
+      append-to-body
+      destroy-on-close
+    >
+      <p class="ai-feedback-dialog__hint">请选择本次回答的问题，可补充文字说明。</p>
+      <el-checkbox-group v-model="feedbackDialog.reasons" class="ai-feedback-dialog__reasons">
+        <el-checkbox
+          v-for="option in AI_FEEDBACK_REASONS"
+          :key="option.value"
+          :value="option.value"
+        >
+          {{ option.label }}
+        </el-checkbox>
+      </el-checkbox-group>
+      <el-input
+        v-model="feedbackDialog.comment"
+        type="textarea"
+        :rows="3"
+        maxlength="300"
+        show-word-limit
+        placeholder="可选：补充错误细节或期望答案"
+      />
+      <template #footer>
+        <el-button
+          v-if="activeFeedback"
+          plain
+          :loading="feedbackLoading"
+          @click="revokeFeedbackFromDialog"
+        >
+          撤销反馈
+        </el-button>
+        <el-button @click="feedbackDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="feedbackLoading" @click="submitDislike">
+          保存反馈
+        </el-button>
+      </template>
+    </el-dialog>
   </Teleport>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 
 import {
+  AI_FEEDBACK_REASONS,
   cancelAiDraft,
   confirmAiDraft,
   deleteAiConversation,
   getAiConversation,
+  listMyAiFeedback,
   listAiConversations,
+  revokeAiFeedback,
+  saveAiFeedback,
   streamAiChat,
   type AiConversationSummary,
+  type AiFeedbackReason,
   type AiMessage,
   type AiToolResultEvent
 } from '@/api/ai'
@@ -282,6 +357,29 @@ const loading = ref(false)
 const confirming = ref(false)
 /** 知识库不可用等非致命提示，不阻断对话。 */
 const warning = ref('')
+/** 点踩弹窗状态；保存后可在同一弹窗修改或撤销。 */
+const feedbackDialog = ref<{
+  /** 弹窗是否显示。 */
+  visible: boolean
+  /** 当前反馈对应的助手消息下标。 */
+  messageIndex: number
+  /** 选中的点踩原因编码。 */
+  reasons: AiFeedbackReason[]
+  /** 用户补充的文字说明。 */
+  comment: string
+}>({
+  visible: false,
+  messageIndex: -1,
+  reasons: [],
+  comment: ''
+})
+/** 反馈提交或撤销期间禁用重复点击。 */
+const feedbackLoading = ref(false)
+/** 弹窗当前目标消息已有的反馈，用于显示“撤销反馈”。 */
+const activeFeedback = computed(() => {
+  const message = messages.value[feedbackDialog.value.messageIndex]
+  return message?.feedback
+})
 /** 流式追加后保持视口跟随最新消息。 */
 const messagesElement = ref<HTMLElement | null>(null)
 /** 当前登录态，工具调用需要把令牌转发给 AI 服务。 */
@@ -334,6 +432,28 @@ async function close(): Promise<void> {
 /** 当前登录令牌，未登录时不带 Authorization。 */
 function accessToken(): string | undefined {
   return userStore.token || undefined
+}
+
+/** 生成尚未持久化消息的本地稳定标识，保证反馈请求能落在同一消息上。 */
+function localMessageId(index: number): string {
+  const random = Math.random().toString(36).slice(2, 8)
+  return `local-${Date.now()}-${index}-${random}`
+}
+
+/** 拉取当前用户的反馈并按消息 ID 回填；新会话线程与历史会话 ID 可能不同，不能按线程过滤。 */
+async function hydrateFeedback(items: AiMessage[]): Promise<void> {
+  if (!items.length || !accessToken()) return
+  try {
+    const feedbackItems = await listMyAiFeedback('', accessToken())
+    const byMessage = new Map(feedbackItems.map((item) => [item.messageId, item]))
+    for (const message of items) {
+      if (message.id && byMessage.has(message.id)) {
+        message.feedback = byMessage.get(message.id)
+      }
+    }
+  } catch {
+    // 反馈回显属于增强信息，接口暂时不可用时仍允许继续浏览和提问。
+  }
 }
 
 /** 把历史会话更新时间格式化为紧凑的本地日期。 */
@@ -405,6 +525,7 @@ async function loadConversation(conversation: AiConversationSummary): Promise<vo
     activeConversationId.value = detail.id
     warning.value = ''
     historyOpen.value = false
+    await hydrateFeedback(messages.value)
     scrollToBottom()
   } catch (cause) {
     historyError.value = cause instanceof Error ? cause.message : '加载会话失败'
@@ -496,6 +617,107 @@ function statusLabel(status: string): string {
   return labels[status] || status
 }
 
+/** 确保当前助手消息有稳定 ID，再执行反馈请求。 */
+function messageForFeedback(index: number): AiMessage | undefined {
+  const message = messages.value[index]
+  if (!message) return undefined
+  if (!message.id) message.id = localMessageId(index)
+  return message
+}
+
+/** 点赞或在已点赞时撤销；点踩原因通过弹窗修改。 */
+async function toggleLike(index: number): Promise<void> {
+  const message = messageForFeedback(index)
+  const token = accessToken()
+  if (!message || !token || loading.value || feedbackLoading.value) return
+  feedbackLoading.value = true
+  try {
+    if (message.feedback?.rating === 1) {
+      await revokeAiFeedback(message.id as string, token)
+      message.feedback = undefined
+      ElMessage.success('已撤销反馈')
+      return
+    }
+    message.feedback = await saveAiFeedback(
+      {
+        messageId: message.id as string,
+        threadId: activeConversationId.value,
+        runId: message.runId,
+        rating: 1,
+        reasons: [],
+        comment: ''
+      },
+      token
+    )
+    ElMessage.success('感谢反馈')
+  } catch (cause) {
+    ElMessage.error(cause instanceof Error ? cause.message : '保存反馈失败')
+  } finally {
+    feedbackLoading.value = false
+  }
+}
+
+/** 打开点踩弹窗；已有点踩时回填原因与说明以便修改。 */
+function openDislikeDialog(index: number): void {
+  const message = messages.value[index]
+  if (!message || !accessToken() || loading.value) return
+  feedbackDialog.value = {
+    visible: true,
+    messageIndex: index,
+    reasons: message.feedback?.rating === -1 ? [...message.feedback.reasons] : [],
+    comment: message.feedback?.rating === -1 ? message.feedback.comment : ''
+  }
+}
+
+/** 保存点踩原因和可选说明，覆盖当前用户此前对该消息的反馈。 */
+async function submitDislike(): Promise<void> {
+  const message = messageForFeedback(feedbackDialog.value.messageIndex)
+  const token = accessToken()
+  if (!message || !token || feedbackLoading.value) return
+  if (!feedbackDialog.value.reasons.length) {
+    ElMessage.warning('请至少选择一个点踩原因')
+    return
+  }
+  feedbackLoading.value = true
+  try {
+    message.feedback = await saveAiFeedback(
+      {
+        messageId: message.id as string,
+        threadId: activeConversationId.value,
+        runId: message.runId,
+        rating: -1,
+        reasons: [...feedbackDialog.value.reasons],
+        comment: feedbackDialog.value.comment.trim()
+      },
+      token
+    )
+    feedbackDialog.value.visible = false
+    ElMessage.success('反馈已保存')
+  } catch (cause) {
+    ElMessage.error(cause instanceof Error ? cause.message : '保存反馈失败')
+  } finally {
+    feedbackLoading.value = false
+  }
+}
+
+/** 在弹窗中撤销当前消息的已有反馈，保留对话内容。 */
+async function revokeFeedbackFromDialog(): Promise<void> {
+  const message = messageForFeedback(feedbackDialog.value.messageIndex)
+  const token = accessToken()
+  if (!message || !token || !message.feedback || feedbackLoading.value) return
+  feedbackLoading.value = true
+  try {
+    await revokeAiFeedback(message.id as string, token)
+    message.feedback = undefined
+    feedbackDialog.value.visible = false
+    ElMessage.success('已撤销反馈')
+  } catch (cause) {
+    ElMessage.error(cause instanceof Error ? cause.message : '撤销反馈失败')
+  } finally {
+    feedbackLoading.value = false
+  }
+}
+
 /**
  * 执行一轮流式对话，把同一助手消息的工具过程与最终文字聚合在一起。
  * @param index 当前助手消息在列表中的位置
@@ -522,6 +744,12 @@ async function runTurn(index: number): Promise<void> {
         },
         onThread: (id) => {
           activeConversationId.value = id
+        },
+        onRun: (runId) => {
+          message.runId = runId
+        },
+        onMessage: (messageId) => {
+          message.id = messageId
         },
         onSources: (sources) => {
           message.sources = sources
@@ -579,7 +807,7 @@ async function send(): Promise<void> {
   // 仍有待确认卡片时开启新检查点线程，避免把新问题恢复成旧中断。
   messages.value.push({ role: 'user', content: question })
   const index = messages.value.length
-  messages.value.push({ role: 'assistant', content: '' })
+  messages.value.push({ role: 'assistant', content: '', id: localMessageId(index) })
   input.value = ''
   scrollToBottom()
   await runTurn(index)
@@ -597,6 +825,7 @@ async function retry(index: number): Promise<void> {
   message.error = ''
   message.confirmError = ''
   message.confirmation = undefined
+  message.feedback = undefined
   await runTurn(index)
 }
 
@@ -612,8 +841,10 @@ async function confirmDraft(index: number): Promise<void> {
     message.confirmation = undefined
     message.confirmedRequest = request
     messages.value.push({
+      id: localMessageId(messages.value.length),
       role: 'assistant',
-      content: `已创建采购申请 ${request.requestNo}，当前状态：${statusLabel(request.status)}。`
+      content: `已创建采购申请 ${request.requestNo}，当前状态：${statusLabel(request.status)}。`,
+      runId: message.runId
     })
     scrollToBottom()
   } catch (cause) {
@@ -632,7 +863,12 @@ function cancelConfirmation(index: number): void {
   message.confirmError = ''
   // 取消请求失败不阻断本地交互，token 仍会在 TTL 后自然过期。
   if (token) void cancelAiDraft(token, accessToken()).catch(() => undefined)
-  messages.value.push({ role: 'assistant', content: '已取消本次创建，草案不会写入系统。' })
+  messages.value.push({
+    id: localMessageId(messages.value.length),
+    role: 'assistant',
+    content: '已取消本次创建，草案不会写入系统。',
+    runId: message.runId
+  })
   scrollToBottom()
 }
 
@@ -754,6 +990,14 @@ onBeforeUnmount(() => {
 .ai-sources { margin: 10px 0 0; padding: 8px 10px; list-style: none; border-top: 1px dashed var(--ps-line); font-size: 12px; color: var(--ps-muted); }
 .ai-sources li { display: flex; gap: 6px; justify-content: space-between; padding: 3px 0; }
 .ai-sources span { flex: none; color: var(--el-color-primary); font-weight: 600; }
+.ai-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--ps-line); }
+.ai-feedback button { min-height: 28px; padding: 4px 9px; border: 1px solid var(--ps-line); border-radius: 8px; background: var(--ps-surface); color: var(--ps-muted); font-size: 12px; cursor: pointer; transition: border-color .18s ease, color .18s ease, background-color .18s ease; }
+.ai-feedback button:hover { border-color: var(--ps-mint-strong); color: var(--ps-mint-strong); }
+.ai-feedback button.active { border-color: color-mix(in srgb, var(--ps-mint-strong) 45%, var(--ps-line)); background: var(--ps-mint-soft); color: var(--ps-mint-strong); font-weight: 600; }
+.ai-feedback button:disabled { opacity: .5; cursor: not-allowed; }
+.ai-feedback small { color: var(--ps-muted); font-size: 11px; }
+.ai-feedback-dialog__hint { margin: 0 0 12px; color: var(--ps-muted); font-size: 13px; }
+.ai-feedback-dialog__reasons { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 14px; }
 .ai-hint { color: var(--ps-muted); font-size: 14px; }
 .ai-error { color: var(--el-color-danger); font-size: 13px; }
 .ai-warning { color: var(--el-color-warning); font-size: 13px; }

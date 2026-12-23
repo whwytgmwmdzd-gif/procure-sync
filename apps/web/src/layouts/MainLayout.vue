@@ -70,6 +70,7 @@ import {
   ArrowRight,
   Box,
   ChatDotRound,
+  DataAnalysis,
   DataBoard,
   Document,
   House,
@@ -166,7 +167,8 @@ const navigation = computed(() => {
         ...(userStore.canAny(['users:view', 'roles:view'])
           ? [item('/users', UserFilled)]
           : []),
-        ...(userStore.can('settings:view') ? [item('/material-options', Setting)] : [])
+        ...(userStore.can('settings:view') ? [item('/material-options', Setting)] : []),
+        ...(userStore.isAdmin ? [item('/ai/observability', DataAnalysis)] : [])
       ]
     }
   ]

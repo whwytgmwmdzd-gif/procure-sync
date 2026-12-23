@@ -57,6 +57,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '物料选项配置', permission: 'settings:view' }
       },
       {
+        path: '/ai/observability',
+        name: 'ai-observability',
+        component: () => import('@/views/observability/ObservabilityView.vue'),
+        meta: { title: 'AI 运行观测', adminOnly: true }
+      },
+      {
         path: '/knowledge',
         name: 'knowledge',
         component: () => import('@/views/knowledge/KnowledgeManagementView.vue'),
