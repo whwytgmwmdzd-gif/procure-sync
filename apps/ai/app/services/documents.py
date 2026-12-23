@@ -10,9 +10,11 @@ from pypdf import PdfReader
 from app.services.embedding import EmbeddingProvider
 from app.services.knowledge_access import (
     AccessContext,
+    knowledge_scope_sql,
     published_document_sql,
     visibility_sql,
 )
+from app.skills.models import KnowledgeScope
 
 logger = logging.getLogger(__name__)
 
@@ -72,12 +74,16 @@ async def search_documents(
     query: str,
     top_k: int,
     access: AccessContext | None = None,
+    scope: KnowledgeScope | None = None,
 ) -> dict:
     """在同一向量空间内做向量＋词法混合检索，按 RRF 合并后取前 top_k。"""
     vector = vector_literal((await provider.embed([query]))[0])
     limit = max(top_k * 3, 6)
     status_filter = published_document_sql("d")
     visibility_filter, access_params = visibility_sql("d", access)
+    scope_filter, scope_params = knowledge_scope_sql("d", scope)
+    # 未选择技能时不拼接额外 SQL，保证既有检索语句与行为完全一致。
+    scope_clause = f"AND {scope_filter}" if scope_params else ""
     async with pool.connection() as connection:
         cursor = await connection.execute(
             f"""SELECT c.document_id, d.filename, c.chunk_index, c.content, c.meta,
@@ -87,12 +93,13 @@ async def search_documents(
             WHERE d.embedding_provider = %s
               AND {status_filter}
               AND {visibility_filter}
+              {scope_clause}
             ORDER BY c.embedding <=> %s::public.vector LIMIT %s""",
-            (vector, provider.identity, *access_params, vector, limit),
+            (vector, provider.identity, *access_params, *scope_params, vector, limit),
         )
         vector_hits = await cursor.fetchall()
         lexical_hits = await _lexical_hits(
-            connection, provider.identity, query, limit, access
+            connection, provider.identity, query, limit, access, scope
         )
     return {
         "embedding_provider": provider.identity,
@@ -106,10 +113,14 @@ async def _lexical_hits(
     query: str,
     limit: int,
     access: AccessContext | None = None,
+    scope: KnowledgeScope | None = None,
 ) -> list[dict]:
     """用 pg_trgm 做中文友好的词法召回；扩展不可用时静默回退向量检索。"""
     status_filter = published_document_sql("d")
     visibility_filter, access_params = visibility_sql("d", access)
+    scope_filter, scope_params = knowledge_scope_sql("d", scope)
+    # 与向量召回保持同一组权限与技能范围条件，避免词法通道泄露范围外片段。
+    scope_clause = f"AND {scope_filter}" if scope_params else ""
     try:
         cursor = await connection.execute(
             f"""SELECT c.document_id, d.filename, c.chunk_index, c.content, c.meta,
@@ -119,9 +130,10 @@ async def _lexical_hits(
             WHERE d.embedding_provider = %s
               AND {status_filter}
               AND {visibility_filter}
+              {scope_clause}
               AND c.content %% %s
             ORDER BY similarity DESC LIMIT %s""",
-            (query, identity, *access_params, query, limit),
+            (query, identity, *access_params, *scope_params, query, limit),
         )
         return list(await cursor.fetchall())
     except Exception:

@@ -21,6 +21,7 @@ from app.schemas.api import ChatMessage
 from app.services.confirmations import ConfirmationStore
 from app.services.handoffs import HandoffStore
 from app.services.memories import MemoryStore
+from app.skills.models import SkillTemplate
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,7 @@ async def stream_agent(
     memory_provider: Any = None,
     handoffs: HandoffStore | None = None,
     conversation_id: str = "",
+    skill: SkillTemplate | None = None,
 ) -> AsyncIterator[AgentEvent]:
     """按配置运行图；未传检查点时使用进程内 MemorySaver 供测试与评估。"""
     deadline = deadline or time.monotonic() + settings.agent_timeout_seconds
@@ -81,6 +83,7 @@ async def stream_agent(
         memory_provider=memory_provider,
         memory_enabled=memory_enabled,
         handoffs=handoffs,
+        skill=skill,
     )
     # 工具上下文需要本轮运行号，记忆和转人工记录据此溯源；该值不额外写入检查点。
     runtime.tool_context.run_id = resolved_run_id

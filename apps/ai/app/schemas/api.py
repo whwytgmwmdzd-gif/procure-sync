@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ChatMessage(BaseModel):
@@ -27,6 +27,18 @@ class ChatRequest(BaseModel):
         pattern=r"^[A-Za-z0-9._:-]+$",
         description="前端会话标识；不传时由服务端生成并在 thread 事件返回",
     )
+    skill_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="可选 Skill 模板 id；不传或为空时保持默认通用助手行为",
+    )
+
+    @field_validator("skill_id")
+    @classmethod
+    def normalize_skill_id(cls, value: str | None) -> str | None:
+        """去掉首尾空白并把空字符串归一为未选择技能。"""
+        text = (value or "").strip()
+        return text or None
 
 
 class ConversationSummary(BaseModel):

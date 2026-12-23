@@ -15,6 +15,7 @@ from app.services.handoffs import HandoffStore
 from app.services.memories import MemoryStore
 from app.services.tool_audit import ToolAuditStore, get_audit_store
 from app.services.tool_receipts import ToolReceiptStore, get_receipt_store
+from app.skills.models import SkillTemplate
 from app.tools.handlers import HANDLERS, ToolContext
 from app.tools.permissions import permissions_for_user
 from app.tools.registry import build_registry
@@ -43,6 +44,7 @@ def build_graph_runtime(
     handoffs: HandoffStore | None = None,
     source: str = "chat",
     client: str = "",
+    skill: SkillTemplate | None = None,
 ) -> GraphRuntime:
     """装配工具运行时；Authorization 只存在于本次运行内存中。"""
     # 有数据库时复用应用级回执仓库；无数据库的测试直接使用内存实现，避免复用已关闭连接池。
@@ -89,6 +91,11 @@ def build_graph_runtime(
         memories=resolved_memories,
         memory_provider=memory_provider,
         memory_enabled=memory_enabled,
+        # 技能白名单交给执行层二次校验，未选择技能时不限制工具。
+        allowed_tools=frozenset(skill.allowed_tools) if skill is not None else None,
+        skill_id=skill.id if skill is not None else "",
+        skill_version=skill.version if skill is not None else "",
+        skill_name=skill.name if skill is not None else "",
     )
     return GraphRuntime(
         settings=settings,
@@ -108,4 +115,5 @@ def build_graph_runtime(
         memory_provider=memory_provider,
         memory_enabled=memory_enabled,
         handoffs=handoffs or HandoffStore(pool),
+        skill=skill,
     )

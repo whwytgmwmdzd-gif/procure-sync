@@ -113,6 +113,39 @@ def normalize_identifier_list(values: list[str] | tuple[str, ...] | None) -> lis
     return cleaned
 
 
+def knowledge_scope_sql(alias: str = "d", scope: Any | None = None) -> tuple[str, tuple]:
+    """生成技能知识范围过滤 SQL 与绑定参数；未配置范围时不裁剪。
+
+    各维度之间使用 AND，维度内列表使用 OR；调用方把结果与文档鉴权 SQL
+    继续以 AND 相连，保证无权限文档即使落在技能范围内也不会被召回。
+    """
+    if scope is None or scope.is_empty:
+        return "TRUE", ()
+    clauses: list[str] = []
+    params: list[Any] = []
+    if scope.categories:
+        clauses.append(f"COALESCE({alias}.meta->>'category', '') = ANY(%s::text[])")
+        params.append(list(scope.categories))
+    if scope.tags:
+        clauses.append(
+            f"""(CASE WHEN jsonb_typeof({alias}.meta->'tags') = 'array'
+                THEN ({alias}.meta->'tags') ?| %s::text[]
+                ELSE COALESCE({alias}.meta->>'tags', '') = ANY(%s::text[])
+            END)"""
+        )
+        params.extend([list(scope.tags), list(scope.tags)])
+    if scope.departments:
+        clauses.append(
+            f"COALESCE(NULLIF({alias}.department, ''), {alias}.meta->>'department', '') "
+            "= ANY(%s::text[])"
+        )
+        params.append(list(scope.departments))
+    if scope.document_ids:
+        clauses.append(f"{alias}.id::text = ANY(%s::text[])")
+        params.append(list(scope.document_ids))
+    return "(" + " AND ".join(clauses) + ")", tuple(params)
+
+
 def normalize_visibility(
     scope: str | None,
     roles: list[str] | tuple[str, ...] | None,

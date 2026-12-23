@@ -23,7 +23,7 @@ from psycopg_pool import PoolTimeout
 
 from app.agent.graph import build_agent_graph, graph_config, resume_graph
 from app.agent.runtime import build_graph_runtime
-from app.prompts import SYSTEM_PROMPT_SPEC, TOOL_PROMPT_SPEC
+from app.prompts import SYSTEM_PROMPT_SPEC, TOOL_PROMPT_SPEC, prompt_version_for
 from app.schemas.api import (
     ApprovalNotificationRequest,
     BadCaseRequest,
@@ -113,6 +113,7 @@ from app.services.write_drafts import (
     confirmation_is_explicit,
 )
 from app.services.write_operations import get_operation
+from app.skills import SkillTemplate, get_skill_registry
 from app.tools.handlers import HANDLERS, failure
 from app.tools.permissions import (
     APPROVAL_APPROVE,
@@ -1445,11 +1446,61 @@ async def reply_handoff(
     return {"item": closed or claimed, "reply": final_text}
 
 
+@router.get("/skills")
+async def list_skills(request: Request) -> dict:
+    """返回当前账号可用技能摘要；匿名只返回无需业务工具的技能。"""
+    # 列表接口允许匿名读取，令牌有效时才按角色与权限过滤可用技能。
+    user = await _optional_session_user(request)
+    settings = request.app.state.settings
+    registry = get_skill_registry(settings.skills_dir or None)
+    return {
+        "items": [skill.public_view() for skill in registry.available_for(user)]
+    }
+
+
 @router.post("/chat")
 async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
     """先检索知识库，再交给 Agent 循环调用工具并流式返回。"""
     settings = request.app.state.settings
     authorization = request.headers.get("authorization", "")
+    skill: SkillTemplate | None = None
+    prefetched_user: dict[str, Any] | None = None
+    prefetched_session_warning = ""
+    if body.skill_id:
+        # 未知或停用技能在开始 SSE 之前返回明确 HTTP 错误，便于前端直接提示。
+        if settings.agent_backend != "python":
+            # n8n 分支不经过本服务的提示词、工具白名单与知识范围约束，宁可明确拒绝。
+            raise HTTPException(
+                422, "当前助手后端不支持 Skill 模板，请使用通用模式或切换 Python 后端。"
+            )
+        registry = get_skill_registry(settings.skills_dir or None)
+        skill = registry.get(body.skill_id)
+        if skill is None:
+            raise HTTPException(404, f"技能不存在：{body.skill_id}")
+        if not skill.enabled:
+            raise HTTPException(403, f"技能「{skill.name}」已停用，请选择其他技能。")
+        if authorization:
+            # 技能可用范围依赖当前账号权限，预检一次会话并在流内复用结果。
+            try:
+                async with asyncio.timeout(min(3.0, settings.agent_timeout_seconds)):
+                    prefetched_user = await BusinessAPI(
+                        request.app.state.http, settings.api_base_url
+                    ).session(authorization)
+            except TimeoutError:
+                prefetched_session_warning = "登录状态校验超时，本轮未开放业务工具。"
+            except BusinessError as error:
+                prefetched_session_warning = (
+                    "登录状态已失效，本轮仅提供通用问答。"
+                    if error.code == "unauthorized"
+                    else "登录状态校验失败，本轮未开放业务工具。"
+                )
+            except httpx.HTTPError:
+                prefetched_session_warning = "业务服务不可用，本轮未开放业务工具。"
+        if not registry.is_available(skill, prefetched_user):
+            raise HTTPException(
+                403,
+                f"当前账号无权使用技能「{skill.name}」，请登录具备权限的账号后重试。",
+            )
 
     async def stream() -> AsyncIterator[str]:
         """错误保持 SSE 协议可读，绝不把上游鉴权响应或密钥直接返回。"""
@@ -1465,8 +1516,14 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
         # 本轮任务号先于对话生成，消息、工具回执与最终单据都挂在同一个工单下。
         task_id = str(uuid4())
         # 会话校验有独立的短超时，失败时降级为通用问答而不是拖垮整轮对话。
-        user: dict | None = None
-        if authorization:
+        user: dict | None = prefetched_user if body.skill_id else None
+        if body.skill_id:
+            # 选择技能时已在流前完成会话预检，这里复用结果并补齐原告警语义。
+            if prefetched_session_warning:
+                yield sse_event(
+                    "warning", {"message": prefetched_session_warning}
+                )
+        elif authorization:
             try:
                 async with asyncio.timeout(
                     min(3.0, max(0.001, deadline - time.monotonic()))
@@ -1532,7 +1589,7 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
         client_thread_id, thread_id = _scoped_thread_id(
             user, conversation_id or body.thread_id
         )
-        prompt_version = f"{SYSTEM_PROMPT_SPEC.label},{TOOL_PROMPT_SPEC.label}"
+        prompt_version = prompt_version_for(skill)
         # 任务记录允许在没有会话历史时独立存在，只要有数据库与登录用户。
         if user_id and getattr(request.app.state, "pool", None):
             await start_task(
@@ -1543,6 +1600,21 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                 latest_user_text,
                 prompt_version,
             )
+        # 运行元数据记录技能标识与版本；未选择技能时不添加额外字段。
+        observer_metadata: dict[str, Any] = {
+            "question": latest_user_text[:4000],
+            "use_knowledge_base": body.use_knowledge_base,
+            "backend": settings.agent_backend,
+            "model": settings.llm_model if settings.llm_configured else "mock",
+        }
+        if skill is not None:
+            observer_metadata.update(
+                {
+                    "skill_id": skill.id,
+                    "skill_version": skill.version,
+                    "skill_name": skill.name,
+                }
+            )
         # 运行与任务共用 UUID；观测采集先写内存，结束时一次性落库，失败不阻断回答。
         observer = RunObserver(
             task_id,
@@ -1551,12 +1623,7 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
             conversation_id=conversation_id,
             title=latest_user_text,
             prompt_version=prompt_version,
-            metadata={
-                "question": latest_user_text[:4000],
-                "use_knowledge_base": body.use_knowledge_base,
-                "backend": settings.agent_backend,
-                "model": settings.llm_model if settings.llm_configured else "mock",
-            },
+            metadata=observer_metadata,
         )
         assistant_text = ""
         assistant_message_id = ""
@@ -1616,6 +1683,16 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                 "run",
                 {"run_id": task_id, "thread_id": client_thread_id},
             )
+            if skill is not None:
+                # 前端据此回显当前技能与版本，避免只依赖本地选择状态。
+                yield sse_event(
+                    "skill",
+                    {
+                        "id": skill.id,
+                        "name": skill.name,
+                        "version": skill.version,
+                    },
+                )
             # 先返回线程标识，再做历史压缩；摘要有独立超时，不会拖住整轮。
             try:
                 history_plan = await build_history_plan(
@@ -1756,6 +1833,15 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                     provider = create_embedding(settings, request.app.state.http)
                     # 检索身份来自本轮已核验的登录会话，匿名用户只能看到全员可见文档。
                     retrieval_access = access_context_for_user(user)
+                    retrieval_attributes: dict[str, Any] = {
+                        "hits": 0,
+                        "sources": 0,
+                        "top_k": settings.kb_top_k,
+                    }
+                    if skill is not None:
+                        retrieval_attributes.update(
+                            {"skill_id": skill.id, "skill_version": skill.version}
+                        )
                     hits, sources = await asyncio.wait_for(
                         retrieve_sources(
                             request.app.state.pool,
@@ -1768,8 +1854,14 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                             history=body.messages,
                             access=retrieval_access,
                             timings=retrieval_timings,
+                            knowledge_scope=(
+                                skill.knowledge_scope if skill is not None else None
+                            ),
                         ),
                         timeout=max(0.001, deadline - time.monotonic()),
+                    )
+                    retrieval_attributes.update(
+                        {"hits": len(hits), "sources": len(sources)}
                     )
                     observer.add_span(
                         "retrieval",
@@ -1777,11 +1869,7 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                         started_at=retrieval_started_at,
                         ended_at=datetime.now(UTC),
                         duration_ms=int((time.perf_counter() - retrieval_started) * 1000),
-                        attributes={
-                            "hits": len(hits),
-                            "sources": len(sources),
-                            "top_k": settings.kb_top_k,
-                        },
+                        attributes=retrieval_attributes,
                     )
                     for stage in ("rewrite", "search", "rerank"):
                         if stage in retrieval_timings:
@@ -1813,7 +1901,15 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                             "type": type(error).__name__,
                             "message": str(error)[:500],
                         },
-                        attributes={"fallback": True, "top_k": settings.kb_top_k},
+                        attributes={
+                            "fallback": True,
+                            "top_k": settings.kb_top_k,
+                            **(
+                                {"skill_id": skill.id, "skill_version": skill.version}
+                                if skill is not None
+                                else {}
+                            ),
+                        },
                     )
                     collected_warning = "知识库检索失败，本轮仅使用通用对话。"
                     yield sse_event("warning", {"message": collected_warning})
@@ -1826,7 +1922,15 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                         duration_ms=int((time.perf_counter() - retrieval_started) * 1000),
                         status="timeout",
                         error={"type": type(error).__name__, "message": "检索超时"},
-                        attributes={"fallback": False, "top_k": settings.kb_top_k},
+                        attributes={
+                            "fallback": False,
+                            "top_k": settings.kb_top_k,
+                            **(
+                                {"skill_id": skill.id, "skill_version": skill.version}
+                                if skill is not None
+                                else {}
+                            ),
+                        },
                     )
                     assistant_text += timeout_message
                     yield sse_event("token", {"content": timeout_message})
@@ -1861,6 +1965,7 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
                         memory_provider=memory_provider,
                         handoffs=HandoffStore(request.app.state.pool),
                         conversation_id=conversation_id or "",
+                        skill=skill,
                     ):
                         if await request.is_disconnected():
                             client_disconnected = True

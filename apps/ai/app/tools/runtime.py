@@ -21,6 +21,7 @@ from app.services.tool_audit import (
 )
 from app.services.tool_receipts import ToolReceiptStore, get_receipt_store
 from app.services.traces import record_trace
+from app.skills.models import ALWAYS_AVAILABLE_TOOLS
 from app.tools.circuit import CircuitBreaker
 from app.tools.handlers import ToolContext, failure
 from app.tools.registry import ToolSpec
@@ -121,6 +122,32 @@ class ToolRuntime:
             return await self._finish(
                 execution, trace_id, name, raw_arguments, token_usage, spec, context,
                 allowed=False, deny_reason="unknown_tool", audit_status="unknown_tool",
+            )
+
+        # 技能白名单在执行层二次校验，模型虚构白名单外工具也会被拦截并写审计。
+        if (
+            context.allowed_tools is not None
+            and name not in context.allowed_tools
+            and name not in ALWAYS_AVAILABLE_TOOLS
+        ):
+            skill_label = context.skill_name or context.skill_id or "当前技能"
+            message = (
+                f"技能『{skill_label}』未授权调用工具『{spec.display or name}』，已拦截。"
+            )
+            execution = ToolExecution(
+                name, failure("skill_tool_not_allowed", message), "forbidden", 0
+            )
+            return await self._finish(
+                execution,
+                trace_id,
+                name,
+                raw_arguments,
+                token_usage,
+                spec,
+                context,
+                allowed=False,
+                deny_reason="skill_tool_not_allowed",
+                audit_status="forbidden",
             )
 
         # 模型可能虚构未公开的工具名，执行前必须按当前用户权限再过一次。
@@ -417,6 +444,18 @@ class ToolRuntime:
         result = execution.result or {}
         error = result.get("error") or {}
         confirmation = execution.confirmation or {}
+        audit_result: dict[str, Any] = {
+            "ok": bool(result.get("ok")),
+            "data": result.get("data"),
+            "error": result.get("error"),
+        }
+        if context.skill_id:
+            # 审计结果附带当前技能版本，便于回溯拒绝是否由技能范围引起。
+            audit_result["skill"] = {
+                "id": context.skill_id,
+                "version": context.skill_version,
+                "name": context.skill_name,
+            }
         if confirmation:
             confirmation_status = "pending"
         elif spec and not spec.confirm_required:
@@ -437,11 +476,7 @@ class ToolRuntime:
             action="tool_call",
             arguments=arguments if arguments is not None else raw_arguments,
             result_status=audit_status or execution.status,
-            result={
-                "ok": bool(result.get("ok")),
-                "data": result.get("data"),
-                "error": result.get("error"),
-            },
+            result=audit_result,
             error_message=str(error.get("message") or ""),
             confirmation_required=bool(spec and spec.confirm_required),
             confirmation_status=confirmation_status,

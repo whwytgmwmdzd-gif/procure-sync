@@ -145,6 +145,8 @@ class Settings(BaseSettings):
     write_draft_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
     # n8n 时代的多轮写草稿接口默认下线；仅迁移排障时显式开启，避免与主 Agent 并存两套写路径。
     legacy_write_drafts_enabled: bool = False
+    # Skill 模板目录；留空使用仓库内置 apps/ai/app/skills，配置后启动时严格校验该目录。
+    skills_dir: str = ""
     # 每轮送入模型的历史窗口：消息条数与正文字符双上限，避免长对话撑爆上下文。
     chat_max_messages: int = Field(default=16, ge=2, le=100)
     chat_max_chars: int = Field(default=12000, ge=1000, le=60000)

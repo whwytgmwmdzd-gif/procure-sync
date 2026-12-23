@@ -136,10 +136,19 @@ def _record_model_span(
                 "call_index": call_index,
                 "provider": runtime.settings.llm_provider,
                 "tool_call_count": tool_call_count,
+                **_skill_span_attributes(runtime),
             },
         )
     except Exception:
         logger.warning("模型观测采集失败：model=%s", model_name, exc_info=True)
+
+
+def _skill_span_attributes(runtime: GraphRuntime) -> dict[str, Any]:
+    """把当前技能标识与版本写入模型 span，未选择技能时不增加字段。"""
+    skill = getattr(runtime, "skill", None)
+    if skill is None:
+        return {}
+    return {"skill_id": skill.id, "skill_version": skill.version}
 
 
 def _last_user_query(messages: list[ChatMessage]) -> str:
@@ -588,6 +597,7 @@ async def prepare(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         preferences=runtime.extras.get("preferences") or {},
         history_summary=str(runtime.extras.get("history_summary") or ""),
         memories=memories,
+        skill=runtime.skill,
     )
     explicit_handoff = _explicit_handoff_reason(query)
     update: AgentState = {
@@ -711,6 +721,8 @@ async def _model_decide(
             runtime.tool_context.permissions,
             authenticated=bool(runtime.tool_context.user_id),
         )
+        # 模型只看到技能白名单内的工具，避免它尝试调用范围外能力。
+        and (runtime.skill is None or runtime.skill.allows_tool(spec.name))
     ]
     chat_messages = list(state.get("chat_messages") or [])
     collected: dict[str, Any] = {"content": "", "tool_calls": {}, "usage": None}

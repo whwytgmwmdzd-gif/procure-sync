@@ -19,6 +19,7 @@ from app.services.embedding import EmbeddingProvider
 from app.services.knowledge_access import AccessContext
 from app.services.query_rewrite import rewrite_query
 from app.services.rerank import create_reranker, rerank_hits
+from app.skills.models import KnowledgeScope, SkillTemplate
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,7 @@ async def retrieve_sources(
     history: list[ChatMessage] | None = None,
     access: AccessContext | None = None,
     timings: dict[str, int] | None = None,
+    knowledge_scope: KnowledgeScope | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """返回用于提示词的片段和可展示给前端的来源摘要。
 
@@ -62,7 +64,9 @@ async def retrieve_sources(
     # 精排需要更多候选时扩大召回窗口；未启用精排时完全保持原有 top_k 召回。
     recall_k = max(top_k, settings.rerank_candidates) if reranker and settings else top_k
     started = time.perf_counter()
-    results = await _search_variants(pool, provider, variants, recall_k, access)
+    results = await _search_variants(
+        pool, provider, variants, recall_k, access, knowledge_scope
+    )
     if timings is not None:
         # 多检索式召回包含向量与词法两路，统一记为检索通道耗时。
         timings["search"] = int((time.perf_counter() - started) * 1000)
@@ -123,11 +127,17 @@ async def _search_variants(
     variants: list[str],
     recall_k: int,
     access: AccessContext | None = None,
+    scope: KnowledgeScope | None = None,
 ) -> list[list[dict[str, Any]]]:
     """按检索式顺序召回候选；保持顺序以便多查询融合时稳定复现。"""
     results: list[list[dict[str, Any]]] = []
     for variant in variants:
-        if access is None:
+        if scope is not None:
+            # 技能知识范围与文档鉴权同时下推到数据库召回，两者为 AND 关系。
+            result = await search_documents(
+                pool, provider, variant, recall_k, access=access, scope=scope
+            )
+        elif access is None:
             # 保持旧调用方签名兼容，未传访问上下文时仍由 SQL 限制为全员可见。
             result = await search_documents(pool, provider, variant, recall_k)
         else:
@@ -143,11 +153,19 @@ def build_messages(
     preferences: dict[str, Any] | None = None,
     history_summary: str = "",
     memories: list[dict[str, Any]] | None = None,
+    skill: SkillTemplate | None = None,
 ) -> list[dict[str, Any]]:
     """把编号片段放入 system 消息，用户与助手历史保持原顺序。"""
     sections = [SYSTEM_PROMPT]
     if tool_enabled:
         sections.append(TOOL_PROMPT)
+    if skill is not None:
+        # 技能提示词只补充回答范围与步骤，明确不能覆盖基础安全边界与确认规则。
+        sections.append(
+            f"当前技能：{skill.name}（{skill.id}@{skill.version}）。"
+            "以下技能指令只补充回答范围与步骤，不覆盖系统安全边界、权限与工具确认规则：\n"
+            + skill.system_prompt.strip()
+        )
     style = (preferences or {}).get("response_style")
     markdown = (preferences or {}).get("use_markdown")
     if style == "concise":

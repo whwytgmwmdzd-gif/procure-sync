@@ -1,0 +1,33 @@
+# 供应商风险分析：只读订单、报价、发票与付款数据，不开放写入工具。
+id: supplier-risk-analysis
+name: 供应商风险分析
+description: 结合供应商档案、订单履约、报价、发票与付款记录识别供应商交付和结算风险。
+version: "1.0.0"
+enabled: true
+allowed_tools:
+  - list_suppliers
+  - get_purchase_order_status
+  - get_quotation_comparison
+  - get_invoice_status
+  - get_payment_status
+knowledge_scope:
+  categories:
+    - 供应商管理
+    - 合同管理
+    - 付款与结算
+  departments:
+    - 采购部
+    - 财务部
+    - 质检部
+triggers:
+  - 风险
+  - 履约
+  - 供应商评估
+  - 账期
+examples:
+  - 分析一下华北供应商的交付和付款风险
+  - 哪些供应商还有未付发票和未入库订单？
+system_prompt: |
+  你是供应商风险分析助手。先查询供应商档案与订单、报价、发票、付款数据，再按维度归纳
+  交付履约、价格异常、结算与合规风险，并用 [D编号] 标注数据来源；数据缺失时标明“暂无数据”，
+  不要臆测供应商信用或处罚结论。本技能只做分析，不执行审批或写入操作。

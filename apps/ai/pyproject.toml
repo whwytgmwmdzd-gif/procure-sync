@@ -29,6 +29,9 @@ rerank = ["onnxruntime>=1.20,<2", "transformers>=4.44,<6", "numpy>=1.26,<3"]
 [tool.setuptools.packages.find]
 include = ["app*"]
 
+[tool.setuptools.package-data]
+"app.skills" = ["*.yaml", "*.yml"]
+
 [tool.ruff]
 target-version = "py311"
 line-length = 100

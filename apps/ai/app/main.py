@@ -22,6 +22,7 @@ from app.services.confirmations import ConfirmationStore
 from app.services.conversations import ConversationStore
 from app.services.tool_audit import ToolAuditStore, configure_audit_store
 from app.services.tool_receipts import ToolReceiptStore, configure_receipt_store
+from app.skills import get_skill_registry
 from app.tools.settings import ToolSettingsStore, configure_tool_settings
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,8 @@ async def lifespan(application: FastAPI):
     """集中关闭网络与数据库连接，取消流式请求时不会遗留连接。"""
     # 应用状态只持有依赖对象，不保存跨用户聊天历史。
     application.state.settings = get_settings()
+    # Skill 模板在启动阶段严格校验，非法字段或未知工具直接阻止服务带病启动。
+    get_skill_registry(application.state.settings.skills_dir or None)
     application.state.pool = create_pool()
     # 检查点连接池使用独立 search_path，避免 LangGraph 表落到 public。
     application.state.checkpoint_pool = create_checkpoint_pool()

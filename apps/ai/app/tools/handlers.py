@@ -99,6 +99,13 @@ class ToolContext:
     memory_provider: Any = None
     # 用户是否开启长期记忆；关闭后工具拒绝自动写入。
     memory_enabled: bool = True
+    # 当前技能允许调用的工具白名单；None 表示未选择技能，沿用全量权限集合。
+    allowed_tools: frozenset[str] | None = None
+    # 当前技能标识与版本，用于越权审计、模型 span 与问题回放。
+    skill_id: str = ""
+    skill_version: str = ""
+    # 当前技能展示名，用于拦截提示里给出可读技能名称。
+    skill_name: str = ""
 
 
 def success(data: Any) -> dict[str, Any]:
@@ -113,6 +120,8 @@ ERROR_OWNERS: dict[str, str] = {
     "business_rejected": "user",
     "forbidden": "permission",
     "forbidden_tool": "permission",
+    # 技能白名单拒绝同样归因于权限，而不是让用户重试。
+    "skill_tool_not_allowed": "permission",
     "unauthorized": "permission",
     "unknown_tool": "agent",
     "timeout": "system",

@@ -12,6 +12,7 @@ from app.services.handoffs import HandoffStore
 from app.services.memories import MemoryStore
 from app.services.tool_audit import ToolAuditStore
 from app.services.tool_receipts import ToolReceiptStore
+from app.skills.models import SkillTemplate
 from app.tools.handlers import ToolContext
 from app.tools.runtime import ToolRuntime
 
@@ -126,3 +127,5 @@ class GraphRuntime:
     handoffs: HandoffStore | None = None
     # 供测试或扩展节点读取的附加信息，不参与序列化。
     extras: dict[str, Any] = field(default_factory=dict)
+    # 本次请求选中的技能模板；只存在运行时内存，不写入检查点。
+    skill: SkillTemplate | None = None

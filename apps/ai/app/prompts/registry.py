@@ -1,6 +1,7 @@
 """采购助手提示词：带 id 与版本号，改动时同步升级版本以便回放评估。"""
 
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -63,3 +64,11 @@ def prompt_versions() -> dict[str, str]:
         SYSTEM_PROMPT_SPEC.id: SYSTEM_PROMPT_SPEC.version,
         TOOL_PROMPT_SPEC.id: TOOL_PROMPT_SPEC.version,
     }
+
+
+def prompt_version_for(skill: Any | None = None) -> str:
+    """拼接基础提示词版本；选择技能时追加 skill.<id>@<version> 便于回放。"""
+    base = f"{SYSTEM_PROMPT_SPEC.label},{TOOL_PROMPT_SPEC.label}"
+    if skill is None:
+        return base
+    return f"{base},{skill.prompt_label}"
