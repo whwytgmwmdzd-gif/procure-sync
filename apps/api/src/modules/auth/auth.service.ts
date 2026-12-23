@@ -5,6 +5,7 @@ import bcrypt from 'bcryptjs'
 import { createHash, randomBytes } from 'node:crypto'
 
 import { ALL_PERMISSION_CODES } from '../../common/auth/permissions'
+import { DEFAULT_DEPARTMENT } from '../../common/auth/department-scope'
 import { PrismaService } from '../../prisma/prisma.service'
 import type { LoginDto } from './dto/login.dto'
 
@@ -105,10 +106,10 @@ export class AuthService {
       const rows = await this.prisma.$queryRaw<Array<{ department: string | null }>>`
         SELECT "department" FROM "users" WHERE "id" = ${userId}::uuid
       `
-      return rows[0]?.department?.trim() ?? ''
+      return rows[0]?.department?.trim() || DEFAULT_DEPARTMENT
     } catch {
       // 部门列迁移完成前历史账号仍可登录，知识库仅按全员/角色范围匹配。
-      return ''
+      return DEFAULT_DEPARTMENT
     }
   }
 
@@ -141,7 +142,7 @@ export class AuthService {
       id: user.id,
       username: user.username,
       displayName: user.displayName,
-      department: department.trim() || undefined,
+      department: department.trim() || DEFAULT_DEPARTMENT,
       roleId: user.roleId,
       role,
       status: user.status === 'disabled' ? 'disabled' : 'enabled',

@@ -15,6 +15,8 @@ const adminUsername = process.env.ADMIN_USERNAME || 'admin'
 const adminPassword = process.env.ADMIN_PASSWORD || 'Admin@123456'
 /** 初始管理员显示名称 */
 const adminDisplayName = process.env.ADMIN_DISPLAY_NAME || '系统管理员'
+/** 新建管理员默认归属部门；不配置时归入采购主数据部门 */
+const adminDepartment = process.env.ADMIN_DEPARTMENT?.trim() || '采购部'
 /** 默认审批员账号可选，不配置时由管理员审批他人申请 */
 const approverUsername = process.env.APPROVER_USERNAME?.trim()
 /** 首次创建审批员账号的密码 */
@@ -54,7 +56,12 @@ async function main(): Promise<void> {
   if (existingUser) {
     await prisma.user.update({
       where: { id: existingUser.id },
-      data: { displayName: adminDisplayName, roleId: adminRole.id, status: 'enabled' }
+      data: {
+        displayName: adminDisplayName,
+        department: existingUser.department?.trim() || adminDepartment,
+        roleId: adminRole.id,
+        status: 'enabled'
+      }
     })
     console.log(`管理员账号已存在，保留原密码：${adminUsername}`)
   } else {
@@ -64,6 +71,7 @@ async function main(): Promise<void> {
         username: adminUsername,
         passwordHash,
         displayName: adminDisplayName,
+        department: adminDepartment,
         roleId: adminRole.id,
         status: 'enabled'
       }
@@ -88,13 +96,22 @@ async function main(): Promise<void> {
     }
     const existingApprover = await prisma.user.findUnique({ where: { username: approverUsername } })
     if (existingApprover) {
-      await prisma.user.update({ where: { id: existingApprover.id }, data: { displayName: approverDisplayName, roleId: approverRole.id, status: 'enabled' } })
+      await prisma.user.update({
+        where: { id: existingApprover.id },
+        data: {
+          displayName: approverDisplayName,
+          department: existingApprover.department?.trim() || adminDepartment,
+          roleId: approverRole.id,
+          status: 'enabled'
+        }
+      })
       console.log(`审批员账号已存在，保留原密码：${approverUsername}`)
     } else {
       await prisma.user.create({ data: {
         username: approverUsername,
         passwordHash: await bcrypt.hash(approverPassword, 10),
         displayName: approverDisplayName,
+        department: adminDepartment,
         roleId: approverRole.id,
         status: 'enabled'
       } })
@@ -108,6 +125,7 @@ async function main(): Promise<void> {
     create: {
       code: 'SUP-001',
       name: '华北机电设备有限公司',
+      department: '采购部',
       contactName: '张经理',
       contactPhone: '13800000001',
       address: '河北省石家庄市'
@@ -119,6 +137,7 @@ async function main(): Promise<void> {
     create: {
       code: 'SUP-002',
       name: '中原物资供应中心',
+      department: '采购部',
       contactName: '李经理',
       contactPhone: '13800000002',
       address: '河南省郑州市'

@@ -10,6 +10,7 @@ import { Prisma } from '@prisma/client'
 import bcrypt from 'bcryptjs'
 
 import { ALL_PERMISSION_CODES } from '../../common/auth/permissions'
+import { DEFAULT_DEPARTMENT } from '../../common/auth/department-scope'
 import { PrismaService } from '../../prisma/prisma.service'
 import type { CreateUserDto } from './dto/create-user.dto'
 import type { UpdateUserDto } from './dto/update-user.dto'
@@ -226,7 +227,7 @@ export class UsersService {
       id: user.id,
       username: user.username,
       displayName: user.displayName,
-      department: department?.trim() || undefined,
+      department: department?.trim() || DEFAULT_DEPARTMENT,
       roleId: user.roleId,
       role,
       status: user.status === 'disabled' ? 'disabled' : 'enabled',
@@ -235,15 +236,15 @@ export class UsersService {
     }
   }
 
-  /** 读取单个用户的部门；列尚未迁移时返回空字符串。 */
+  /** 读取单个用户的部门；列尚未迁移或为空时回退默认部门。 */
   private async findDepartment(userId: string): Promise<string> {
     try {
       const rows = await this.prisma.$queryRaw<Array<{ department: string | null }>>`
         SELECT "department" FROM "users" WHERE "id" = ${userId}::uuid
       `
-      return rows[0]?.department?.trim() ?? ''
+      return rows[0]?.department?.trim() || DEFAULT_DEPARTMENT
     } catch {
-      return ''
+      return DEFAULT_DEPARTMENT
     }
   }
 
@@ -256,9 +257,11 @@ export class UsersService {
       >`
         SELECT "id", "department" FROM "users" WHERE "id" = ANY(${userIds}::uuid[])
       `
-      return new Map(rows.map((row) => [row.id, row.department?.trim() ?? '']))
+      return new Map(
+        rows.map((row) => [row.id, row.department?.trim() || DEFAULT_DEPARTMENT])
+      )
     } catch {
-      return new Map()
+      return new Map(userIds.map((userId) => [userId, DEFAULT_DEPARTMENT]))
     }
   }
 
@@ -266,7 +269,8 @@ export class UsersService {
   private async saveDepartment(userId: string, department: string): Promise<void> {
     try {
       await this.prisma.$executeRaw`
-        UPDATE "users" SET "department" = ${department.trim() || null} WHERE "id" = ${userId}::uuid
+        UPDATE "users" SET "department" = ${department.trim() || DEFAULT_DEPARTMENT}
+        WHERE "id" = ${userId}::uuid
       `
     } catch {
       // 兼容尚未执行部门列迁移的旧库，不阻断原有人员管理流程。

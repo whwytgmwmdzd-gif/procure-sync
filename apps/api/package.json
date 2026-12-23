@@ -8,6 +8,7 @@
     "build": "prisma generate && nest build",
     "start": "node dist/main.js",
     "lint": "tsc --noEmit -p tsconfig.json",
+    "test:access-control": "node -r ts-node/register/transpile-only test/access-control.test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
     "db:migrate:dev": "prisma migrate dev",

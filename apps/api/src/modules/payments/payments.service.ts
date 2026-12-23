@@ -1,6 +1,8 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common'
 import { Prisma } from '@prisma/client'
 
+import type { AuthUser } from '../../common/auth/auth-user'
+import { assertDepartmentAccess, departmentWhere } from '../../common/auth/department-scope'
 import { createDocumentNo } from '../../common/utils/document-number'
 import { recalculateInvoiceStatus, recalculateOrderStatus } from '../../common/utils/settlement'
 import { PrismaService } from '../../prisma/prisma.service'
@@ -16,14 +18,16 @@ export class PaymentsService {
    * 查询付款列表
    * @returns 分页结果
    */
-  async findAll() {
+  async findAll(user: AuthUser) {
+    const where = departmentWhere(user)
     const [items, total] = await Promise.all([
       this.prisma.payment.findMany({
+        where,
         include: { invoice: { include: { order: { include: { supplier: true } } } } },
         orderBy: { createdAt: 'desc' },
         take: 100
       }),
-      this.prisma.payment.count()
+      this.prisma.payment.count({ where })
     ])
     return { items, total, page: 1, pageSize: 100 }
   }
@@ -33,17 +37,27 @@ export class PaymentsService {
    * @param dto 付款参数
    * @returns 新建付款记录
    */
-  async create(dto: CreatePaymentDto) {
+  async create(dto: CreatePaymentDto, user: AuthUser) {
     const source = await this.prisma.purchaseInvoice.findUnique({
       where: { id: dto.invoiceId },
-      select: { orderId: true }
+      select: {
+        orderId: true,
+        department: true,
+        order: { select: { department: true } }
+      }
     })
     if (!source) throw new BadRequestException('发票不存在')
+    assertDepartmentAccess(user, source.department, '采购发票')
+    assertDepartmentAccess(user, source.order.department, '采购订单')
 
     return this.prisma.$transaction(async (tx) => {
       // 同一订单的多张发票共享结清条件，先锁订单再核对未付余额。
       const claimed = await tx.purchaseOrder.updateMany({
-        where: { id: source.orderId, status: 'invoiced' },
+        where: {
+          id: source.orderId,
+          status: 'invoiced',
+          department: source.order.department
+        },
         data: { status: 'invoiced' }
       })
       if (!claimed.count) throw new BadRequestException('该订单不在待付款状态')
@@ -60,6 +74,7 @@ export class PaymentsService {
         data: {
           paymentNo: createDocumentNo('PAY'),
           invoiceId: invoice.id,
+          department: invoice.department,
           amount: dto.amount,
           method: dto.method ?? 'bank',
           status: 'paid',
@@ -82,12 +97,15 @@ export class PaymentsService {
    * @param dto 修改后的付款字段
    * @returns 更新后的付款记录
    */
-  async update(id: string, dto: CreatePaymentDto) {
+  async update(id: string, dto: CreatePaymentDto, user: AuthUser) {
     const existing = await this.prisma.payment.findUnique({
       where: { id },
-      include: { invoice: true }
+      include: { invoice: { include: { order: { select: { department: true } } } } }
     })
     if (!existing) throw new NotFoundException('付款记录不存在')
+    assertDepartmentAccess(user, existing.department, '付款记录')
+    assertDepartmentAccess(user, existing.invoice.department, '采购发票')
+    assertDepartmentAccess(user, existing.invoice.order.department, '采购订单')
     if (dto.invoiceId !== existing.invoiceId) {
       throw new BadRequestException('付款记录不能更换关联发票')
     }
@@ -128,12 +146,15 @@ export class PaymentsService {
    * @param id 付款 ID
    * @returns 删除结果
    */
-  async remove(id: string): Promise<{ success: boolean }> {
+  async remove(id: string, user: AuthUser): Promise<{ success: boolean }> {
     const existing = await this.prisma.payment.findUnique({
       where: { id },
-      include: { invoice: true }
+      include: { invoice: { include: { order: { select: { department: true } } } } }
     })
     if (!existing) throw new NotFoundException('付款记录不存在')
+    assertDepartmentAccess(user, existing.department, '付款记录')
+    assertDepartmentAccess(user, existing.invoice.department, '采购发票')
+    assertDepartmentAccess(user, existing.invoice.order.department, '采购订单')
 
     await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw(

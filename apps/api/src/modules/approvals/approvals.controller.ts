@@ -13,13 +13,13 @@ export class ApprovalsController {
   @Get('pending')
   @RequirePermission('approvals:view')
   findPending(@CurrentUser() user: AuthUser) {
-    return this.approvalsService.findPending(user.id)
+    return this.approvalsService.findPending(user)
   }
 
   /** 查询审批历史记录 */
   @Get('records')
   @RequirePermission('approvals:view')
-  findRecords() {
-    return this.approvalsService.findRecords()
+  findRecords(@CurrentUser() user: AuthUser) {
+    return this.approvalsService.findRecords(user)
   }
 }

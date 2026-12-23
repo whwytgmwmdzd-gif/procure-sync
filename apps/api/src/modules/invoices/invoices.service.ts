@@ -1,6 +1,8 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common'
 import { Prisma } from '@prisma/client'
 
+import type { AuthUser } from '../../common/auth/auth-user'
+import { assertDepartmentAccess, departmentWhere } from '../../common/auth/department-scope'
 import { createDocumentNo } from '../../common/utils/document-number'
 import { recalculateOrderStatus } from '../../common/utils/settlement'
 import { PrismaService } from '../../prisma/prisma.service'
@@ -16,14 +18,16 @@ export class InvoicesService {
    * 查询发票列表
    * @returns 分页结果
    */
-  async findAll() {
+  async findAll(user: AuthUser) {
+    const where = departmentWhere(user)
     const [items, total] = await Promise.all([
       this.prisma.purchaseInvoice.findMany({
+        where,
         include: { order: { include: { supplier: true } }, payments: { select: { amount: true } } },
         orderBy: { createdAt: 'desc' },
         take: 100
       }),
-      this.prisma.purchaseInvoice.count()
+      this.prisma.purchaseInvoice.count({ where })
     ])
     return { items: items.map(({ payments, ...invoice }) => ({
       ...invoice,
@@ -37,14 +41,25 @@ export class InvoicesService {
    * @param dto 发票参数
    * @returns 新建发票
    */
-  async create(dto: CreateInvoiceDto) {
+  async create(dto: CreateInvoiceDto, user: AuthUser) {
     if ((dto.taxAmount ?? 0) > dto.amount) throw new BadRequestException('税额不能超过发票金额')
+    const orderScope = await this.prisma.purchaseOrder.findUnique({
+      where: { id: dto.orderId },
+      select: { department: true }
+    })
+    if (!orderScope) throw new BadRequestException('只能为已入库且未结清的订单开票')
+    assertDepartmentAccess(user, orderScope.department, '采购订单')
     const invoiceNo = dto.invoiceNo?.trim() || createDocumentNo('INV')
     try {
       return await this.prisma.$transaction(async (tx) => {
         // 付款也先锁订单，防止并发开票和结清互相覆盖。
         const claimed = await tx.purchaseOrder.updateMany({
-          where: { id: dto.orderId, status: { in: ['received', 'invoiced'] } }, data: { status: 'invoiced' }
+          where: {
+            id: dto.orderId,
+            status: { in: ['received', 'invoiced'] },
+            department: orderScope.department
+          },
+          data: { status: 'invoiced' }
         })
         if (!claimed.count) throw new BadRequestException('只能为已入库且未结清的订单开票')
         const order = await tx.purchaseOrder.findUniqueOrThrow({ where: { id: dto.orderId } })
@@ -54,7 +69,7 @@ export class InvoicesService {
         }
         return tx.purchaseInvoice.create({
           data: {
-            invoiceNo, orderId: order.id, amount: dto.amount,
+            invoiceNo, orderId: order.id, department: order.department, amount: dto.amount,
             taxAmount: dto.taxAmount ?? 0, status: 'issued', issuedAt: new Date(), remark: dto.remark?.trim()
           },
           include: { order: { include: { supplier: true } } }
@@ -74,7 +89,7 @@ export class InvoicesService {
    * @param dto 修改后的发票字段
    * @returns 更新后的发票
    */
-  async update(id: string, dto: CreateInvoiceDto) {
+  async update(id: string, dto: CreateInvoiceDto, user: AuthUser) {
     const existing = await this.prisma.purchaseInvoice.findUnique({
       where: { id },
       include: {
@@ -82,6 +97,7 @@ export class InvoicesService {
       }
     })
     if (!existing) throw new NotFoundException('发票不存在')
+    assertDepartmentAccess(user, existing.department, '采购发票')
     if (existing.orderId !== dto.orderId) {
       throw new BadRequestException('发票不能更换关联订单')
     }
@@ -95,7 +111,11 @@ export class InvoicesService {
     try {
       return await this.prisma.$transaction(async (tx) => {
         const claimed = await tx.purchaseOrder.updateMany({
-          where: { id: existing.orderId, status: { in: ['received', 'invoiced'] } },
+          where: {
+            id: existing.orderId,
+            status: { in: ['received', 'invoiced'] },
+            department: existing.department
+          },
           data: { status: 'invoiced' }
         })
         if (!claimed.count) throw new BadRequestException('订单当前状态不允许修改发票')
@@ -133,18 +153,23 @@ export class InvoicesService {
    * @param id 发票 ID
    * @returns 删除结果
    */
-  async remove(id: string): Promise<{ success: boolean }> {
+  async remove(id: string, user: AuthUser): Promise<{ success: boolean }> {
     const existing = await this.prisma.purchaseInvoice.findUnique({
       where: { id },
       include: { _count: { select: { payments: true } } }
     })
     if (!existing) throw new NotFoundException('发票不存在')
+    assertDepartmentAccess(user, existing.department, '采购发票')
     if (existing._count.payments || existing.status !== 'issued') {
       throw new ConflictException('已有付款记录的发票不能删除')
     }
     await this.prisma.$transaction(async (tx) => {
       const claimed = await tx.purchaseOrder.updateMany({
-        where: { id: existing.orderId, status: { in: ['received', 'invoiced'] } },
+        where: {
+          id: existing.orderId,
+          status: { in: ['received', 'invoiced'] },
+          department: existing.department
+        },
         data: { status: 'invoiced' }
       })
       if (!claimed.count) throw new ConflictException('订单状态已变化，请刷新后重试')

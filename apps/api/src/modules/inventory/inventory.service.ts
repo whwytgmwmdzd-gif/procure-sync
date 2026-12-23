@@ -1,6 +1,12 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common'
 import { Prisma } from '@prisma/client'
 import { canPermission, type AuthUser } from '../../common/auth/auth-user'
+import {
+  assertDepartmentAccess,
+  departmentWhere,
+  normalizeDepartment,
+  resolveWriteDepartment
+} from '../../common/auth/department-scope'
 
 import { PrismaService } from '../../prisma/prisma.service'
 import type { CreateStockMovementDto } from './dto/create-stock-movement.dto'
@@ -15,14 +21,16 @@ export class InventoryService {
    * 查询库存流水
    * @returns 分页结果
    */
-  async findMovements() {
+  async findMovements(user: AuthUser) {
+    const where = departmentWhere(user)
     const [items, total] = await Promise.all([
       this.prisma.stockMovement.findMany({
+        where,
         include: { material: true },
         orderBy: { createdAt: 'desc' },
         take: 100
       }),
-      this.prisma.stockMovement.count()
+      this.prisma.stockMovement.count({ where })
     ])
     return { items, total, page: 1, pageSize: 100 }
   }
@@ -32,18 +40,23 @@ export class InventoryService {
    * @param keyword 物料编码或名称关键字
    * @returns 每个物料的结存、待入库、预计结存、安全库存与补库建议
    */
-  async findSummary(keyword?: string) {
+  async findSummary(keyword: string | undefined, user: AuthUser) {
     const where = keyword
       ? {
           OR: [{ code: { contains: keyword } }, { name: { contains: keyword } }]
         }
       : undefined
+    const scope = departmentWhere(user)
     const [materials, sums, pendingOrders] = await Promise.all([
       this.prisma.material.findMany({ where, orderBy: { code: 'asc' }, take: 100 }),
-      this.prisma.stockMovement.groupBy({ by: ['materialId', 'type'], _sum: { quantity: true } }),
+      this.prisma.stockMovement.groupBy({
+        by: ['materialId', 'type'],
+        where: scope,
+        _sum: { quantity: true }
+      }),
       // 只有已确认且尚未入库的订单才属于待入库数量，草稿订单不能提前占用补库建议。
       this.prisma.purchaseOrder.findMany({
-        where: { status: 'confirmed' },
+        where: { AND: [{ status: 'confirmed' }, scope] },
         select: { items: true }
       })
     ])
@@ -101,11 +114,12 @@ export class InventoryService {
   async createMovement(dto: CreateStockMovementDto, user: AuthUser) {
     if (!canPermission(user, 'inventory:create')) throw new ForbiddenException('当前账号没有登记库存变动的权限')
     this.validateMovement(dto)
+    const department = resolveWriteDepartment(user, dto.department)
     return this.prisma.$transaction(async (tx) => {
       const materials = await tx.$queryRaw<Array<{ status: string }>>(Prisma.sql`SELECT status FROM materials WHERE id = ${dto.materialId}::uuid FOR UPDATE`)
       if (!materials.length) throw new NotFoundException('物料不存在')
       if (materials[0].status !== 'enabled') throw new BadRequestException('物料已停用')
-      const balance = await this.balanceOf(tx, dto.materialId)
+      const balance = await this.balanceOf(tx, dto.materialId, department)
       const delta = new Prisma.Decimal(dto.quantity).mul(dto.type === 'OUT' ? -1 : 1)
       if (balance.plus(delta).isNegative()) throw new BadRequestException('库存不足，操作后结存不能为负数')
       return tx.stockMovement.create({
@@ -114,6 +128,7 @@ export class InventoryService {
           type: dto.type,
           quantity: dto.quantity,
           referenceNo: dto.referenceNo?.trim() || null,
+          department,
           operatorId: user.id,
           remark: dto.remark?.trim() || null
         },
@@ -133,6 +148,10 @@ export class InventoryService {
     this.validateMovement(dto)
     const existing = await this.prisma.stockMovement.findUnique({ where: { id } })
     if (!existing) throw new NotFoundException('库存流水不存在')
+    assertDepartmentAccess(user, existing.department, '库存流水')
+    if (dto.department && normalizeDepartment(dto.department) !== existing.department) {
+      throw new BadRequestException('库存流水不能更换归属部门')
+    }
     if (dto.materialId !== existing.materialId) {
       throw new BadRequestException('库存流水不能更换物料，请删除后重新登记')
     }
@@ -143,7 +162,12 @@ export class InventoryService {
       )
       if (!materials.length) throw new NotFoundException('物料不存在')
       if (materials[0].status !== 'enabled') throw new BadRequestException('物料已停用')
-      const balanceWithoutCurrent = await this.balanceOf(tx, dto.materialId, id)
+      const balanceWithoutCurrent = await this.balanceOf(
+        tx,
+        dto.materialId,
+        existing.department,
+        id
+      )
       const delta = new Prisma.Decimal(dto.quantity).mul(dto.type === 'OUT' ? -1 : 1)
       if (balanceWithoutCurrent.plus(delta).isNegative()) {
         throw new BadRequestException('修改后库存结存将为负数')
@@ -167,14 +191,20 @@ export class InventoryService {
    * @param id 流水 ID
    * @returns 删除结果
    */
-  async removeMovement(id: string): Promise<{ success: boolean }> {
+  async removeMovement(id: string, user: AuthUser): Promise<{ success: boolean }> {
     const existing = await this.prisma.stockMovement.findUnique({ where: { id } })
     if (!existing) throw new NotFoundException('库存流水不存在')
+    assertDepartmentAccess(user, existing.department, '库存流水')
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw<Array<{ status: string }>>(
         Prisma.sql`SELECT status FROM materials WHERE id = ${existing.materialId}::uuid FOR UPDATE`
       )
-      const balanceWithoutCurrent = await this.balanceOf(tx, existing.materialId, id)
+      const balanceWithoutCurrent = await this.balanceOf(
+        tx,
+        existing.materialId,
+        existing.department,
+        id
+      )
       if (balanceWithoutCurrent.isNegative()) {
         throw new BadRequestException('删除该流水后库存结存将为负数，不能删除')
       }
@@ -217,12 +247,14 @@ export class InventoryService {
   private async balanceOf(
     tx: Prisma.TransactionClient,
     materialId: string,
+    department: string,
     excludeMovementId?: string
   ): Promise<Prisma.Decimal> {
     const sums = await tx.stockMovement.groupBy({
       by: ['type'],
       where: {
         materialId,
+        department,
         ...(excludeMovementId ? { id: { not: excludeMovementId } } : {})
       },
       _sum: { quantity: true }

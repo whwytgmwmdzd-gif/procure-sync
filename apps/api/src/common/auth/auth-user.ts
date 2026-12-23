@@ -8,7 +8,7 @@ export interface AuthUser {
   displayName: string
   /** 用户角色编码 */
   role: string
-  /** 用户所属部门，知识库按部门授权时使用 */
+  /** 用户所属部门，业务行级隔离与知识库授权共用 */
   department?: string
   /** 当前角色拥有的按钮级权限编码 */
   permissions: string[]

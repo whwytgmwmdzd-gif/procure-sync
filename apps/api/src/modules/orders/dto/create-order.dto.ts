@@ -61,6 +61,11 @@ export class CreateOrderDto {
   @IsString()
   requestId?: string
 
+  /** 订单归属部门；有采购申请时继承申请部门，否则按当前账号或跨部门授权确定 */
+  @IsOptional()
+  @IsString()
+  department?: string
+
   /** 预计到货日期，ISO 字符串 */
   @IsOptional()
   @IsString()

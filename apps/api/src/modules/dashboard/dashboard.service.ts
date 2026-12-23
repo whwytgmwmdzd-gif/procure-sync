@@ -1,10 +1,9 @@
 import { Injectable } from '@nestjs/common'
 import {
   type AuthUser,
-  canPermission,
-  canReview,
-  canViewAllPurchaseRequests
+  canReview
 } from '../../common/auth/auth-user'
+import { departmentWhere } from '../../common/auth/department-scope'
 
 import { PrismaService } from '../../prisma/prisma.service'
 
@@ -59,31 +58,28 @@ export class DashboardService {
    * @returns 汇总指标、状态分布、趋势与最近申请
    */
   async summary(user: AuthUser): Promise<DashboardSummary> {
-    const where = canViewAllPurchaseRequests(user)
-      ? {}
-      : canPermission(user, 'rfqs:create')
-        ? {
-            OR: [
-              { applicantId: user.id },
-              { status: { in: ['approved', 'ordered', 'received'] } }
-            ]
-          }
-        : { applicantId: user.id }
+    // 部门统计与列表使用同一可见范围，避免通过汇总数字泄露其他部门业务。
+    const scope = departmentWhere(user)
+    const where = scope
     const requestRows = await this.prisma.purchaseRequest.findMany({
       where,
       select: { status: true, totalAmount: true, createdAt: true }
     })
     const pendingCount = canReview(user)
-      ? await this.prisma.purchaseRequest.count({ where: { status: 'submitted', applicantId: { not: user.id } } })
+      ? await this.prisma.purchaseRequest.count({
+          where: {
+            AND: [{ status: 'submitted', applicantId: { not: user.id } }, scope]
+          }
+        })
       : 0
     const [requests, rfqs, quotations, orders, movements, invoices, payments] = await Promise.all([
       Promise.resolve(requestRows),
-      this.prisma.rfq.count(),
-      this.prisma.quotation.count(),
-      this.prisma.purchaseOrder.findMany({ select: { totalAmount: true } }),
-      this.prisma.stockMovement.count(),
-      this.prisma.purchaseInvoice.count(),
-      this.prisma.payment.findMany({ select: { amount: true } })
+      this.prisma.rfq.count({ where: scope }),
+      this.prisma.quotation.count({ where: scope }),
+      this.prisma.purchaseOrder.findMany({ where: scope, select: { totalAmount: true } }),
+      this.prisma.stockMovement.count({ where: scope }),
+      this.prisma.purchaseInvoice.count({ where: scope }),
+      this.prisma.payment.findMany({ where: scope, select: { amount: true } })
     ])
 
     const statusMap = new Map<string, number>()

@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client'
 import type { OperationsDto, StockBalanceDto } from '@procure-sync/shared'
 
 import { canPermission, type AuthUser } from '../../common/auth/auth-user'
+import { departmentWhere } from '../../common/auth/department-scope'
 import { PrismaService } from '../../prisma/prisma.service'
 
 /** 经营聚合在数据库完成，避免加载全部历史单据。 */
@@ -19,14 +20,19 @@ export class OperationsService {
   }
 
   /** 左连接使尚无流水的启用物料也参与安全库存检查。 */
-  private stocks(tx: Prisma.TransactionClient) {
+  private stocks(tx: Prisma.TransactionClient, department?: string) {
+    // 本部门库存结存仅汇总本部门流水；跨部门账号不附加条件，看到全公司结存。
+    const movementDepartment = department
+      ? Prisma.sql`AND s.department = ${department}`
+      : Prisma.empty
     return tx.$queryRaw<Array<StockBalanceDto & { total: number; lowCount: number }>>(Prisma.sql`
       WITH balances AS (
         SELECT m.id, m.code, m.name, COALESCE(m.category, '未分类') AS category, m.unit,
           COALESCE(SUM(CASE WHEN s.type = 'OUT' THEN -s.quantity ELSE s.quantity END), 0)::float8 AS quantity,
           m.safety_stock::float8 AS "safetyStock",
           (m.safety_stock IS NOT NULL AND COALESCE(SUM(CASE WHEN s.type = 'OUT' THEN -s.quantity ELSE s.quantity END), 0) < m.safety_stock) AS "lowStock"
-        FROM materials m LEFT JOIN stock_movements s ON s.material_id = m.id
+        FROM materials m LEFT JOIN stock_movements s
+          ON s.material_id = m.id ${movementDepartment}
         WHERE m.status = 'enabled' GROUP BY m.id
       ) SELECT *, COUNT(*) OVER()::int AS total,
         COUNT(*) FILTER (WHERE "lowStock") OVER()::int AS "lowCount"
@@ -37,6 +43,14 @@ export class OperationsService {
   /** 金额使用 Decimal 聚合，日期以北京时间自然日补零。 */
   async overview(user: AuthUser, days: number): Promise<OperationsDto> {
     this.authorize(user)
+    const scope = departmentWhere(user)
+    const department = scope.department
+    const orderDepartment = department
+      ? Prisma.sql`AND o.department = ${department}`
+      : Prisma.empty
+    const pendingDepartment = department
+      ? Prisma.sql`AND o.department = ${department}`
+      : Prisma.empty
     const now = new Date()
     const today = new Date(now.getTime() + 8 * 3600000).toISOString().slice(0, 10)
     const start = new Date(`${today}T00:00:00+08:00`)
@@ -46,31 +60,43 @@ export class OperationsService {
 
     return this.prisma.$transaction(async (tx) => {
       const [orders, payments, invoices, pendingRequests, awaitingReceipt, overdueOrders, statuses, stock, suppliers, trend, activity] = await Promise.all([
-        tx.purchaseOrder.aggregate({ _sum: { totalAmount: true } }),
-        tx.payment.aggregate({ where: { status: 'paid' }, _sum: { amount: true } }),
-        tx.purchaseInvoice.aggregate({ _sum: { amount: true } }),
-        tx.purchaseRequest.count({ where: { status: 'submitted' } }),
-        tx.purchaseOrder.count({ where: { status: 'confirmed' } }),
-        tx.purchaseOrder.count({ where: { status: 'confirmed', expectedDate: { lt: now } } }),
-        tx.purchaseOrder.groupBy({ by: ['status'], _count: { _all: true }, orderBy: { status: 'asc' } }),
-        this.stocks(tx),
+        tx.purchaseOrder.aggregate({ where: scope, _sum: { totalAmount: true } }),
+        tx.payment.aggregate({ where: { AND: [{ status: 'paid' }, scope] }, _sum: { amount: true } }),
+        tx.purchaseInvoice.aggregate({ where: scope, _sum: { amount: true } }),
+        tx.purchaseRequest.count({ where: { AND: [{ status: 'submitted' }, scope] } }),
+        tx.purchaseOrder.count({ where: { AND: [{ status: 'confirmed' }, scope] } }),
+        tx.purchaseOrder.count({
+          where: { AND: [{ status: 'confirmed', expectedDate: { lt: now } }, scope] }
+        }),
+        tx.purchaseOrder.groupBy({
+          by: ['status'],
+          where: scope,
+          _count: { _all: true },
+          orderBy: { status: 'asc' }
+        }),
+        this.stocks(tx, department),
         tx.$queryRaw<OperationsDto['suppliers']>(Prisma.sql`
           SELECT s.id, s.name, SUM(o.total_amount)::float8 AS amount, COUNT(*)::int AS orders
           FROM purchase_orders o JOIN suppliers s ON s.id = o.supplier_id
+          ${orderDepartment}
           GROUP BY s.id ORDER BY amount DESC, s.id LIMIT 5
         `),
         tx.$queryRaw<OperationsDto['trend']>(Prisma.sql`
           WITH dates AS (SELECT generate_series(${start}::timestamp, ${end}::timestamp - interval '1 day', interval '1 day') AS day),
           orders AS (SELECT (created_at + interval '8 hours')::date AS day, SUM(total_amount) AS amount
-            FROM purchase_orders WHERE created_at >= ${start} AND created_at < ${end} GROUP BY 1),
+            FROM purchase_orders o WHERE o.created_at >= ${start} AND o.created_at < ${end}
+            ${pendingDepartment} GROUP BY 1),
           payments AS (SELECT (created_at + interval '8 hours')::date AS day, SUM(amount) AS amount
-            FROM payments WHERE status = 'paid' AND created_at >= ${start} AND created_at < ${end} GROUP BY 1)
+            FROM payments p WHERE p.status = 'paid' AND p.created_at >= ${start} AND p.created_at < ${end}
+            ${department ? Prisma.sql`AND p.department = ${department}` : Prisma.empty} GROUP BY 1)
           SELECT to_char(d.day + interval '8 hours', 'YYYY-MM-DD') AS date,
             COALESCE(o.amount, 0)::float8 AS "orderAmount", COALESCE(p.amount, 0)::float8 AS "paidAmount"
           FROM dates d LEFT JOIN orders o ON o.day = (d.day + interval '8 hours')::date
             LEFT JOIN payments p ON p.day = (d.day + interval '8 hours')::date ORDER BY d.day
         `),
-        tx.approvalRecord.findMany({ take: 10, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        tx.approvalRecord.findMany({
+          where: department ? { request: { department } } : undefined,
+          take: 10, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           select: { id: true, action: true, createdAt: true, approver: { select: { displayName: true } }, request: { select: { requestNo: true, title: true } } } })
       ])
       return {

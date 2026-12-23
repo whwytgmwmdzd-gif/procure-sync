@@ -56,7 +56,8 @@ export const ALL_PERMISSION_CODES = [
   'roles:view',
   'roles:edit',
   'settings:view',
-  'settings:edit'
+  'settings:edit',
+  'data:all-departments'
 ] as const
 
 /** 权限编码类型，所有路由与前端按钮统一使用这里的枚举值 */
@@ -113,7 +114,7 @@ export const PERMISSION_CATALOG: PermissionGroup[] = [
     key: 'purchase-requests',
     label: '物料申请',
     permissions: [
-      { code: 'purchase-requests:view', label: '查看申请', description: '进入物料申请页面；普通角色只看本人申请。' },
+      { code: 'purchase-requests:view', label: '查看申请', description: '进入物料申请页面；普通角色仅查看本部门申请与统计。' },
       { code: 'purchase-requests:create', label: '新建申请', description: '创建采购申请草稿。' },
       { code: 'purchase-requests:edit', label: '修改申请', description: '修改草稿或待审批的本人申请。' },
       { code: 'purchase-requests:submit', label: '提交申请', description: '提交草稿或修改重提被驳回的申请。' },
@@ -214,7 +215,12 @@ export const PERMISSION_CATALOG: PermissionGroup[] = [
       { code: 'roles:view', label: '查看角色权限', description: '查看角色及按钮权限配置。' },
       { code: 'roles:edit', label: '配置角色权限', description: '新增、修改、删除角色并保存权限勾选。' },
       { code: 'settings:view', label: '查看物料选项配置', description: '进入物料下拉选项配置页面。' },
-      { code: 'settings:edit', label: '修改物料选项配置', description: '维护物料规格、单位和分类的常用选项。' }
+      { code: 'settings:edit', label: '修改物料选项配置', description: '维护物料规格、单位和分类的常用选项。' },
+      {
+        code: 'data:all-departments',
+        label: '跨部门数据访问',
+        description: '跨部门查看和管理业务单据、审批与统计；普通账号仅可访问本部门数据。'
+      }
     ]
   }
 ]
@@ -267,7 +273,8 @@ export const DEFAULT_APPROVER_PERMISSIONS: PermissionCode[] = [
   'payments:view',
   'payments:create',
   'payments:edit',
-  'payments:delete'
+  'payments:delete',
+  'data:all-departments'
 ]
 
 /** 普通员工角色的默认按钮权限 */

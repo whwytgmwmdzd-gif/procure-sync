@@ -3,10 +3,13 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { createDocumentNo } from '../../common/utils/document-number'
 import {
   type AuthUser,
-  canPermission,
-  canReview,
-  canViewAllPurchaseRequests
+  canReview
 } from '../../common/auth/auth-user'
+import {
+  assertDepartmentAccess,
+  departmentWhere,
+  resolveWriteDepartment
+} from '../../common/auth/department-scope'
 import { NotificationService } from '../notification/notification.service'
 import { PrismaService } from '../../prisma/prisma.service'
 import type { CreatePurchaseRequestDto } from './dto/create-purchase-request.dto'
@@ -24,18 +27,9 @@ export class PurchaseRequestsService {
     private readonly notification: NotificationService
   ) {}
 
-  /** 当前账号可见的采购申请范围：审批/审计看全部，采购专员额外看已通过及后续单据 */
+  /** 当前账号可见的采购申请范围：跨部门授权看全部，其余账号仅看本部门 */
   private visibilityScope(user: AuthUser) {
-    if (canViewAllPurchaseRequests(user)) return {}
-    if (canPermission(user, 'rfqs:create')) {
-      return {
-        OR: [
-          { applicantId: user.id },
-          { status: { in: ['approved', 'ordered', 'received'] } }
-        ]
-      }
-    }
-    return { applicantId: user.id }
+    return departmentWhere(user)
   }
 
   /**
@@ -73,7 +67,7 @@ export class PurchaseRequestsService {
    */
   async findOne(id: string, user: AuthUser) {
     const request = await this.prisma.purchaseRequest.findUnique({
-      where: { id, ...this.visibilityScope(user) },
+      where: { id },
       include: {
         applicant: { select: { displayName: true } },
         items: { include: { material: true } },
@@ -83,18 +77,19 @@ export class PurchaseRequestsService {
     if (!request) {
       throw new NotFoundException('采购申请不存在')
     }
+    assertDepartmentAccess(user, request.department, '采购申请')
     return request
   }
 
   /**
    * 按申请单号查询详情
    * @param requestNo 业务单号
-   * @param user 当前登录账号，普通申请人只能查看本人单据
+   * @param user 当前登录账号，普通账号仅能查看本部门单据
    * @returns 申请详情与审批记录
    */
   async findByNo(requestNo: string, user: AuthUser) {
     const request = await this.prisma.purchaseRequest.findUnique({
-      where: { requestNo, ...this.visibilityScope(user) },
+      where: { requestNo },
       include: {
         applicant: { select: { displayName: true } },
         items: { include: { material: true } },
@@ -107,6 +102,7 @@ export class PurchaseRequestsService {
     if (!request) {
       throw new NotFoundException('采购申请不存在')
     }
+    assertDepartmentAccess(user, request.department, '采购申请')
     return request
   }
 
@@ -130,7 +126,10 @@ export class PurchaseRequestsService {
         include: { items: { include: { material: true } } }
       })
       // 重放同一意图时直接返回已创建的单据，避免重复占用库存和审批额度。
-      if (existing) return existing
+      if (existing) {
+        assertDepartmentAccess(user, existing.department, '采购申请')
+        return existing
+      }
     }
 
     try {
@@ -139,7 +138,7 @@ export class PurchaseRequestsService {
           requestNo: createDocumentNo('PR'),
           title: dto.title,
           applicantId: applicant.id,
-          department: dto.department,
+          department: resolveWriteDepartment(user, dto.department),
           reason: dto.reason,
           status: 'draft',
           totalAmount,
@@ -155,7 +154,10 @@ export class PurchaseRequestsService {
           where: { idempotencyKey },
           include: { items: { include: { material: true } } }
         })
-        if (existing) return existing
+      if (existing) {
+        assertDepartmentAccess(user, existing.department, '采购申请')
+        return existing
+      }
       }
       throw error
     }
@@ -174,6 +176,7 @@ export class PurchaseRequestsService {
     if (!request) {
       throw new NotFoundException('采购申请不存在')
     }
+    assertDepartmentAccess(user, request.department, '采购申请')
     if (request.applicantId !== user.id) throw new BadRequestException('不能提交其他申请人的单据')
     if (request.status !== 'draft') throw new ConflictException('只有草稿可以提交，已驳回的申请请修改重提')
 
@@ -207,6 +210,7 @@ export class PurchaseRequestsService {
     if (!target) {
       throw new NotFoundException('采购申请不存在')
     }
+    assertDepartmentAccess(user, target.department, '采购申请')
     if (target.status !== 'submitted') {
       throw new ConflictException('该申请已不在待办中，请刷新')
     }
@@ -263,6 +267,7 @@ export class PurchaseRequestsService {
     if (!existing) {
       throw new NotFoundException('采购申请不存在')
     }
+    assertDepartmentAccess(user, existing.department, '采购申请')
     if (existing.applicantId !== user.id) {
       throw new ForbiddenException('只能修改本人的申请')
     }
@@ -286,7 +291,7 @@ export class PurchaseRequestsService {
         },
         data: {
           title,
-          department: dto.department?.trim() || null,
+          department: resolveWriteDepartment(user, dto.department, existing.department),
           reason: dto.reason?.trim() || null,
           totalAmount
         }
@@ -311,6 +316,7 @@ export class PurchaseRequestsService {
     if (!existing) {
       throw new NotFoundException('采购申请不存在')
     }
+    assertDepartmentAccess(user, existing.department, '采购申请')
     if (existing.status !== 'rejected') {
       throw new BadRequestException('只有已驳回的申请可以修改并重新提交')
     }
@@ -323,7 +329,7 @@ export class PurchaseRequestsService {
         where: { id, status: 'rejected' },
         data: {
           title: dto.title,
-          department: dto.department,
+          department: resolveWriteDepartment(user, dto.department, existing.department),
           reason: dto.reason,
           status: 'submitted',
           submittedAt: new Date(),
@@ -361,6 +367,7 @@ export class PurchaseRequestsService {
       include: { _count: { select: { rfqs: true, purchaseOrders: true } } }
     })
     if (!existing) throw new NotFoundException('采购申请不存在')
+    assertDepartmentAccess(user, existing.department, '采购申请')
     if (existing.applicantId !== user.id && user.role !== 'admin') {
       throw new ForbiddenException('只能删除本人的采购申请')
     }

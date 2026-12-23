@@ -13,6 +13,11 @@ export class CreateSupplierDto {
   @IsNotEmpty({ message: '供应商名称不能为空' })
   name!: string
 
+  /** 供应商归属部门；普通账号只能省略或填写本部门，跨部门授权账号可指定 */
+  @IsOptional()
+  @IsString()
+  department?: string
+
   /** 联系人 */
   @IsOptional()
   @IsString()

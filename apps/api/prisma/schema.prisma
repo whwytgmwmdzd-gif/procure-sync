@@ -44,8 +44,8 @@ model User {
   username         String            @unique
   passwordHash     String            @map("password_hash")
   displayName      String            @map("display_name")
-  /// 所属部门，用于知识库文档的部门可见范围匹配
-  department       String?
+  /// 所属部门，用于业务行级隔离与知识库部门授权
+  department       String            @default("未分配部门")
   roleId           String            @map("role_id") @db.Uuid
   status           String            @default("enabled")
   createdAt        DateTime          @default(now()) @map("created_at")
@@ -80,6 +80,8 @@ model Supplier {
   id             String          @id @default(uuid()) @db.Uuid
   code           String          @unique
   name           String
+  /// 供应商归属部门，普通账号仅能查看和维护本部门档案
+  department     String
   contactName    String?         @map("contact_name")
   contactPhone   String?         @map("contact_phone")
   email          String?
@@ -90,6 +92,7 @@ model Supplier {
   quotations     Quotation[]
   purchaseOrders PurchaseOrder[]
 
+  @@index([department])
   @@map("suppliers")
 }
 
@@ -117,7 +120,8 @@ model PurchaseRequest {
   requestNo      String                @unique @map("request_no")
   title          String
   applicantId    String                @map("applicant_id") @db.Uuid
-  department     String?
+  /// 申请归属部门；未填写时由服务端按申请人部门确定
+  department     String
   reason         String?
   status         String                @default("draft")
   /// AI 建单意图的幂等键，重试时复用，避免重复创建
@@ -134,6 +138,7 @@ model PurchaseRequest {
 
   @@index([applicantId])
   @@index([status])
+  @@index([department])
   @@map("purchase_requests")
 }
 
@@ -177,6 +182,8 @@ model ApprovalRecord {
 model StockMovement {
   id          String   @id @default(uuid()) @db.Uuid
   materialId  String   @map("material_id") @db.Uuid
+  /// 流水归属部门，库存结存按当前账号可见部门汇总
+  department  String
   type        String
   quantity    Decimal  @db.Decimal(18, 4)
   referenceNo String?  @map("reference_no")
@@ -187,6 +194,7 @@ model StockMovement {
 
   @@index([materialId])
   @@index([type])
+  @@index([department])
   @@map("stock_movements")
 }
 
@@ -196,6 +204,8 @@ model Rfq {
   rfqNo          String           @unique @map("rfq_no")
   requestId      String?          @map("request_id") @db.Uuid
   title          String
+  /// 询价归属部门，继承来源采购申请或由服务端确定
+  department     String
   status         String           @default("draft")
   deadline       DateTime?
   items          Json             @default("[]")
@@ -207,6 +217,7 @@ model Rfq {
 
   @@index([requestId])
   @@index([status])
+  @@index([department])
   @@map("rfqs")
 }
 
@@ -216,6 +227,8 @@ model Quotation {
   quotationNo   String         @unique @map("quotation_no")
   rfqId         String         @map("rfq_id") @db.Uuid
   supplierId    String         @map("supplier_id") @db.Uuid
+  /// 报价归属部门，继承询价单部门
+  department    String
   totalAmount   Decimal        @default(0) @map("total_amount") @db.Decimal(18, 2)
   status        String         @default("submitted")
   validUntil    DateTime?      @map("valid_until")
@@ -229,6 +242,7 @@ model Quotation {
 
   @@index([rfqId])
   @@index([supplierId])
+  @@index([department])
   @@map("quotations")
 }
 
@@ -240,6 +254,8 @@ model PurchaseOrder {
   rfqId        String?           @map("rfq_id") @db.Uuid
   quotationId  String?           @unique @map("quotation_id") @db.Uuid
   supplierId   String            @map("supplier_id") @db.Uuid
+  /// 订单归属部门，继承采购申请、询价或写入账号部门
+  department   String
   status       String            @default("draft")
   totalAmount  Decimal           @default(0) @map("total_amount") @db.Decimal(18, 2)
   expectedDate DateTime?         @map("expected_date")
@@ -254,6 +270,7 @@ model PurchaseOrder {
 
   @@index([supplierId])
   @@index([status])
+  @@index([department])
   @@map("purchase_orders")
 }
 
@@ -262,6 +279,8 @@ model PurchaseInvoice {
   id        String        @id @default(uuid()) @db.Uuid
   invoiceNo String        @unique @map("invoice_no")
   orderId   String        @map("order_id") @db.Uuid
+  /// 发票归属部门，继承关联订单部门
+  department String
   amount    Decimal       @db.Decimal(18, 2)
   taxAmount Decimal       @default(0) @map("tax_amount") @db.Decimal(18, 2)
   status    String        @default("pending")
@@ -273,6 +292,7 @@ model PurchaseInvoice {
   payments  Payment[]
 
   @@index([orderId])
+  @@index([department])
   @@map("purchase_invoices")
 }
 
@@ -281,6 +301,8 @@ model Payment {
   id        String          @id @default(uuid()) @db.Uuid
   paymentNo String          @unique @map("payment_no")
   invoiceId String          @map("invoice_id") @db.Uuid
+  /// 付款归属部门，继承关联发票部门
+  department String
   amount    Decimal         @db.Decimal(18, 2)
   method    String          @default("bank")
   status    String          @default("paid")
@@ -290,6 +312,7 @@ model Payment {
   invoice   PurchaseInvoice @relation(fields: [invoiceId], references: [id])
 
   @@index([invoiceId])
+  @@index([department])
   @@map("payments")
 }
 

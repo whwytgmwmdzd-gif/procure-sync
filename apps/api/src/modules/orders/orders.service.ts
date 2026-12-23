@@ -8,6 +8,11 @@ import {
 import type { Prisma } from '@prisma/client'
 
 import { canPermission, type AuthUser } from '../../common/auth/auth-user'
+import {
+  assertDepartmentAccess,
+  departmentWhere,
+  resolveWriteDepartment
+} from '../../common/auth/department-scope'
 import { createDocumentNo } from '../../common/utils/document-number'
 import { PrismaService } from '../../prisma/prisma.service'
 import type { CreateOrderDto } from './dto/create-order.dto'
@@ -24,16 +29,19 @@ export class OrdersService {
    * @param keyword 可选单号或供应商关键字
    * @returns 分页结果
    */
-  async findAll(status?: string, keyword?: string) {
-    // 过滤条件为空时保持原行为，不影响采购页面现有列表。
-    const where: Prisma.PurchaseOrderWhereInput = {}
-    if (status) where.status = status
+  async findAll(status: string | undefined, keyword: string | undefined, user: AuthUser) {
+    // 部门、状态与关键字通过 AND 合并，避免关键字 OR 覆盖行级隔离。
+    const conditions: Prisma.PurchaseOrderWhereInput[] = [departmentWhere(user)]
+    if (status) conditions.push({ status })
     if (keyword) {
-      where.OR = [
-        { orderNo: { contains: keyword, mode: 'insensitive' } },
-        { supplier: { name: { contains: keyword, mode: 'insensitive' } } }
-      ]
+      conditions.push({
+        OR: [
+          { orderNo: { contains: keyword, mode: 'insensitive' } },
+          { supplier: { name: { contains: keyword, mode: 'insensitive' } } }
+        ]
+      })
     }
+    const where: Prisma.PurchaseOrderWhereInput = { AND: conditions }
     const [items, total] = await Promise.all([
       this.prisma.purchaseOrder.findMany({
         where,
@@ -55,7 +63,7 @@ export class OrdersService {
    * @param id 订单 ID
    * @returns 订单详情
    */
-  async findOne(id: string) {
+  async findOne(id: string, user: AuthUser) {
     const order = await this.prisma.purchaseOrder.findUnique({
       where: { id },
       include: { supplier: true, quotation: true, rfq: true, invoices: true }
@@ -63,6 +71,7 @@ export class OrdersService {
     if (!order) {
       throw new NotFoundException('采购订单不存在')
     }
+    assertDepartmentAccess(user, order.department, '采购订单')
     return order
   }
 
@@ -77,14 +86,19 @@ export class OrdersService {
       throw new ForbiddenException('当前账号没有直接创建采购单的权限')
     }
 
-    const { items, totalAmount, expectedDate } = await this.buildOrderPayload(dto)
+    const { items, totalAmount, expectedDate } = await this.buildOrderPayload(dto, user)
 
+    let department: string
     if (dto.requestId) {
       const request = await this.prisma.purchaseRequest.findUnique({
         where: { id: dto.requestId },
-        select: { id: true }
+        select: { id: true, department: true }
       })
       if (!request) throw new BadRequestException('采购申请不存在')
+      assertDepartmentAccess(user, request.department, '采购申请')
+      department = request.department
+    } else {
+      department = resolveWriteDepartment(user, dto.department)
     }
 
     return this.prisma.purchaseOrder.create({
@@ -92,6 +106,7 @@ export class OrdersService {
         orderNo: createDocumentNo('PO'),
         requestId: dto.requestId,
         supplierId: dto.supplierId,
+        department,
         status: 'draft',
         totalAmount,
         expectedDate,
@@ -107,30 +122,37 @@ export class OrdersService {
    * @param dto 供应商、预计日期与明细
    * @returns 更新后的订单
    */
-  async update(id: string, dto: CreateOrderDto) {
+  async update(id: string, dto: CreateOrderDto, user: AuthUser) {
     const existing = await this.prisma.purchaseOrder.findUnique({
       where: { id },
       include: { _count: { select: { invoices: true } } }
     })
     if (!existing) throw new NotFoundException('采购订单不存在')
+    assertDepartmentAccess(user, existing.department, '采购订单')
     if (existing.status !== 'draft') {
       throw new ConflictException('只有草稿订单可以修改')
     }
     if (existing._count.invoices) {
       throw new ConflictException('订单已登记发票，不能修改')
     }
-    const { items, totalAmount, expectedDate } = await this.buildOrderPayload(dto)
+    const { items, totalAmount, expectedDate } = await this.buildOrderPayload(dto, user)
+    const department = resolveWriteDepartment(
+      user,
+      dto.department,
+      existing.department
+    )
     const result = await this.prisma.purchaseOrder.updateMany({
-      where: { id, status: 'draft' },
+      where: { id, status: 'draft', department: existing.department },
       data: {
         supplierId: dto.supplierId,
+        department,
         totalAmount,
         expectedDate,
         items: items as unknown as Prisma.InputJsonValue
       }
     })
     if (!result.count) throw new ConflictException('订单状态已变化，请刷新后重试')
-    return this.findOne(id)
+    return this.findOne(id, user)
   }
 
   /**
@@ -138,12 +160,13 @@ export class OrdersService {
    * @param id 订单 ID
    * @returns 删除结果
    */
-  async remove(id: string): Promise<{ success: boolean }> {
+  async remove(id: string, user: AuthUser): Promise<{ success: boolean }> {
     const existing = await this.prisma.purchaseOrder.findUnique({
       where: { id },
       include: { _count: { select: { invoices: true } } }
     })
     if (!existing) throw new NotFoundException('采购订单不存在')
+    assertDepartmentAccess(user, existing.department, '采购订单')
     if (existing.status !== 'draft') {
       throw new ConflictException('只有草稿订单可以删除')
     }
@@ -153,7 +176,7 @@ export class OrdersService {
 
     await this.prisma.$transaction(async (transaction) => {
       const deleted = await transaction.purchaseOrder.deleteMany({
-        where: { id, status: 'draft' }
+        where: { id, status: 'draft', department: existing.department }
       })
       if (!deleted.count) throw new ConflictException('订单状态已变化，请刷新后重试')
       if (existing.requestId) {
@@ -176,14 +199,17 @@ export class OrdersService {
    * @param quotationId 报价 ID
    * @returns 新建订单
    */
-  async createFromQuotation(quotationId: string) {
+  async createFromQuotation(quotationId: string, user: AuthUser) {
     const quotation = await this.prisma.quotation.findUnique({
       where: { id: quotationId },
-      include: { rfq: true }
+      include: { rfq: true, supplier: { select: { department: true } } }
     })
     if (!quotation) {
       throw new NotFoundException('报价不存在')
     }
+    assertDepartmentAccess(user, quotation.department, '供应商报价')
+    assertDepartmentAccess(user, quotation.rfq.department, '询价单')
+    assertDepartmentAccess(user, quotation.supplier.department, '供应商')
     if (quotation.status !== 'selected') {
       throw new BadRequestException('请先选中该报价')
     }
@@ -203,6 +229,11 @@ export class OrdersService {
         rfqId: quotation.rfqId,
         quotationId,
         supplierId: quotation.supplierId,
+        department: resolveWriteDepartment(
+          user,
+          quotation.department,
+          quotation.department
+        ),
         status: 'draft',
         totalAmount: quotation.totalAmount,
         expectedDate,
@@ -226,8 +257,17 @@ export class OrdersService {
    * @param id 订单 ID
    * @returns 更新后的订单
    */
-  async confirm(id: string) {
-    const result = await this.prisma.purchaseOrder.updateMany({ where: { id, status: 'draft' }, data: { status: 'confirmed' } })
+  async confirm(id: string, user: AuthUser) {
+    const existing = await this.prisma.purchaseOrder.findUnique({
+      where: { id },
+      select: { id: true, department: true }
+    })
+    if (!existing) throw new NotFoundException('采购订单不存在')
+    assertDepartmentAccess(user, existing.department, '采购订单')
+    const result = await this.prisma.purchaseOrder.updateMany({
+      where: { id, status: 'draft', department: existing.department },
+      data: { status: 'confirmed' }
+    })
     if (!result.count) throw new ConflictException('订单不存在或已被处理，请刷新后重试')
     return this.prisma.purchaseOrder.findUniqueOrThrow({ where: { id } })
   }
@@ -237,11 +277,12 @@ export class OrdersService {
    * @param id 订单 ID
    * @returns 更新后的订单
    */
-  async receive(id: string) {
+  async receive(id: string, user: AuthUser) {
     const order = await this.prisma.purchaseOrder.findUnique({ where: { id } })
     if (!order) {
       throw new NotFoundException('采购订单不存在')
     }
+    assertDepartmentAccess(user, order.department, '采购订单')
     if (order.status !== 'confirmed') throw new BadRequestException('只有已确认的订单可以入库')
 
     const items = Array.isArray(order.items)
@@ -255,6 +296,8 @@ export class OrdersService {
         type: 'IN',
         quantity: Number(item.quantity ?? 0),
         referenceNo: order.orderNo,
+        department: order.department,
+        operatorId: user.id,
         remark: `采购入库：${item.materialName ?? ''}`.trim()
       }))
     if (!movements.length) {
@@ -265,7 +308,10 @@ export class OrdersService {
     }
 
     await this.prisma.$transaction(async (tx) => {
-      const claimed = await tx.purchaseOrder.updateMany({ where: { id, status: 'confirmed' }, data: { status: 'received' } })
+      const claimed = await tx.purchaseOrder.updateMany({
+        where: { id, status: 'confirmed', department: order.department },
+        data: { status: 'received' }
+      })
       if (!claimed.count) throw new ConflictException('订单状态已变化，请刷新后重试')
       await Promise.all(movements.map((movement) => tx.stockMovement.create({ data: movement })))
       if (order.requestId) await tx.purchaseRequest.update({ where: { id: order.requestId }, data: { status: 'received' } })
@@ -278,12 +324,13 @@ export class OrdersService {
   }
 
   /** 校验订单供应商、明细和日期并计算金额，创建与修改共用 */
-  private async buildOrderPayload(dto: CreateOrderDto) {
+  private async buildOrderPayload(dto: CreateOrderDto, user: AuthUser) {
     const supplier = await this.prisma.supplier.findUnique({
       where: { id: dto.supplierId },
-      select: { id: true }
+      select: { id: true, department: true }
     })
     if (!supplier) throw new BadRequestException('供应商不存在')
+    assertDepartmentAccess(user, supplier.department, '供应商')
 
     const materialIds = [...new Set(dto.items.map((item) => item.materialId))]
     const materials = await this.prisma.material.findMany({

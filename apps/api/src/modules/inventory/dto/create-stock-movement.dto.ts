@@ -20,6 +20,11 @@ export class CreateStockMovementDto {
   @IsString()
   referenceNo?: string
 
+  /** 流水归属部门；普通账号只能省略或填写本部门，跨部门授权账号可指定 */
+  @IsOptional()
+  @IsString()
+  department?: string
+
   /** 备注 */
   @IsOptional()
   @IsString()
