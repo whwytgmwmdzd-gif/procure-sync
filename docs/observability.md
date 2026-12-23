@@ -3,6 +3,7 @@
 本文说明采购协同 AI 助手的自建运行观测链路、指标口径、管理接口、页面入口以及 Bad Case 回流流程。
 实现不引入 OpenTelemetry 或 Langfuse，沿用 FastAPI、PostgreSQL `ai` schema 与现有 Vue 管理端体系。
 观测采集只在内存累计，运行结束后一次性落库；任何采集或落库异常都只记录服务端日志，不影响聊天主流程。
+工具调用全量审计与部门行级规则见 [docs/access-control.md](access-control.md)。
 
 ## 数据模型
 
@@ -78,6 +79,7 @@ data: {"id": "<助手消息数据库 UUID>"}
 
 - 路由：`/ai/observability`，页面组件 `apps/web/src/views/observability/ObservabilityView.vue`。
 - 导航：`MainLayout.vue` 在“系统管理”分组中仅对管理员显示“AI 运行观测”，路由守卫也要求 `adminOnly`。
+- 互跳：观测页顶部提供“工具清单”和“工具审计”入口，分别跳转 `/ai/tools` 与 `/ai/audit`。
 - 页面内容：默认最近 7 天日期范围；顶部指标卡（对话数、成功率、平均耗时、P95、平均 TTFT、token 总量、反馈统计）；节点/工具/点踩原因分布；近期运行表格（状态、耗时、token、反馈、停止原因、Bad Case，可按状态与停止原因筛选、分页）；点击行打开详情抽屉，查看消息摘要、错误、节点/工具/模型时间线（耗时、TTFT、token）、关联反馈，并可标记/移除 Bad Case 候选、下载候选 YAML。
 - AI 聊天浮层 `ai-assistant.vue` 在助手回答下提供点赞/点踩按钮；点踩弹窗可选原因（多选）与可选文字说明，支持修改、撤销与弹窗内撤销；历史会话加载时回显本人反馈。
 
