@@ -186,18 +186,30 @@ class FixtureBusiness:
         return {"id": "request-2", "requestNo": "PR-20261204110000-456", "status": "draft"}
 
 
-async def run_case(case: dict[str, Any]) -> dict[str, Any]:
-    """执行一个评估用例并返回期望匹配结果。"""
+async def run_case(
+    case: dict[str, Any],
+    base_settings: Settings | None = None,
+) -> dict[str, Any]:
+    """执行一个评估用例；传入真实模型配置时复用同一夹具跑真实回归。"""
     delay = case.get("delay")
     business = FixtureBusiness(delay)
-    settings = Settings(
-        llm_api_key=SecretStr(""),
-        tool_timeout_seconds=float(case.get("tool_timeout_ms", 8000)) / 1000,
-        agent_timeout_seconds=10,
-    )
+    if base_settings is None:
+        settings = Settings(
+            llm_api_key=SecretStr(""),
+            tool_timeout_seconds=float(case.get("tool_timeout_ms", 8000)) / 1000,
+            agent_timeout_seconds=10,
+        )
+    else:
+        settings = base_settings.model_copy(
+            update={
+                "tool_timeout_seconds": float(case.get("tool_timeout_ms", 8000)) / 1000,
+                "agent_timeout_seconds": 30,
+            }
+        )
     tools: list[str] = []
     results: list[dict[str, Any]] = []
     tokens: list[str] = []
+    execution_errors: list[str] = []
     confirmation = None
     async for name, payload in stream_agent(
         settings,
@@ -218,6 +230,9 @@ async def run_case(case: dict[str, Any]) -> dict[str, Any]:
                 confirmation = payload["confirmation"]
         elif name == "token":
             tokens.append(payload.get("content", ""))
+        elif name == "error":
+            message = payload.get("message") if isinstance(payload, dict) else str(payload)
+            execution_errors.append(str(message))
 
     expect = case.get("expect", {})
     final_text = "".join(tokens)
@@ -247,6 +262,7 @@ async def run_case(case: dict[str, Any]) -> dict[str, Any]:
         "actual_tools": tools,
         "passed": passed,
         "failed_checks": failed,
+        "execution_errors": execution_errors,
         "final_text": final_text[:300],
     }
 
@@ -291,11 +307,14 @@ def render_report(results: list[dict[str, Any]], success_rate: float) -> str:
     return "\n".join(lines)
 
 
-async def run_all(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+async def run_all(
+    cases: list[dict[str, Any]],
+    base_settings: Settings | None = None,
+) -> list[dict[str, Any]]:
     """顺序执行全部用例，保持报告顺序与评估集一致。"""
     results = []
     for case in cases:
-        results.append(await run_case(case))
+        results.append(await run_case(case, base_settings))
     return results
 
 

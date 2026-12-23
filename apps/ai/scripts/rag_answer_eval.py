@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import rag_eval  # noqa: E402
 
-from app.config import Settings, get_settings  # noqa: E402
+from app.config import Settings  # noqa: E402
 from app.llm import get_adapter  # noqa: E402
 from app.services.query_rewrite import extract_json_object  # noqa: E402
 
@@ -96,6 +96,7 @@ async def answer_question(
     rewrite_cache: rag_eval.RewriteCache,
     reranker: Any,
     mode: str,
+    timeout_seconds: float = 45,
 ) -> tuple[str, str]:
     """按指定模式检索并生成答案，返回 (答案, 上下文)。"""
     keys, _ = await rag_eval.rank_query(
@@ -116,7 +117,7 @@ async def answer_question(
             "content": f"资料：\n{context}\n\n问题：{row['query']}",
         },
     ]
-    return await complete(settings, http, messages), context
+    return await complete(settings, http, messages, timeout_seconds), context
 
 
 async def judge_pair(
@@ -127,6 +128,7 @@ async def judge_pair(
     full_answer: str,
     baseline_context: str,
     full_context: str,
+    timeout_seconds: float = 45,
 ) -> dict[str, Any]:
     """让同一模型对比两版答案，返回结构化正确性判断。"""
     messages = [
@@ -143,7 +145,7 @@ async def judge_pair(
             ),
         },
     ]
-    raw = await complete(settings, http, messages, timeout_seconds=45)
+    raw = await complete(settings, http, messages, timeout_seconds=timeout_seconds)
     data = extract_json_object(raw)
     winner = str(data.get("winner") or "tie")
     if winner not in {"baseline", "full", "tie"}:
@@ -227,16 +229,14 @@ def render_report(
     return "\n".join(lines)
 
 
-async def run(limit: int) -> tuple[list[dict[str, Any]], str, Settings]:
-    """执行检索、回答和评判，返回逐题结果与向量提供方。"""
-    settings = get_settings().model_copy(
-        update={
-            "query_rewrite_enabled": True,
-            "rerank_enabled": True,
-            "rerank_provider": "local",
-            "rerank_model_path": str(rag_eval.MODEL_DIR),
-        }
-    )
+async def run_evaluation(
+    settings: Settings,
+    limit: int = 20,
+    embedding_mode: str = "auto",
+    timeout_seconds: float = 45,
+    refresh_rewrites: bool = False,
+) -> dict[str, Any]:
+    """执行检索、回答和评判，返回逐题结果、报告与失败明细。"""
     documents = rag_eval.load_corpus()
     queries = [
         row
@@ -249,7 +249,7 @@ async def run(limit: int) -> tuple[list[dict[str, Any]], str, Settings]:
     rows: list[dict[str, Any]] = []
     errors: list[str] = []
     async with httpx.AsyncClient(timeout=httpx.Timeout(90, connect=10)) as http:
-        provider = await rag_eval.create_provider(settings, http, "auto")
+        provider = await rag_eval.create_provider(settings, http, embedding_mode)
         embeddings = rag_eval.EmbeddingCache(provider)
         vectors = await embeddings.embed([chunk.content for chunk in chunks])
         for chunk, vector in zip(chunks, vectors, strict=True):
@@ -257,6 +257,7 @@ async def run(limit: int) -> tuple[list[dict[str, Any]], str, Settings]:
         rewrite_cache = rag_eval.RewriteCache(
             rag_eval.EVAL_DIR / "rewrite_cache.json",
             settings,
+            refresh=refresh_rewrites,
         )
         reranker = rag_eval.create_reranker(settings, http)
         for row in queries:
@@ -264,10 +265,26 @@ async def run(limit: int) -> tuple[list[dict[str, Any]], str, Settings]:
             item = {"id": row["id"], "query": row["query"], "judgement": None}
             try:
                 baseline_answer, baseline_context = await answer_question(
-                    settings, http, index, row, embeddings, rewrite_cache, reranker, "baseline"
+                    settings,
+                    http,
+                    index,
+                    row,
+                    embeddings,
+                    rewrite_cache,
+                    reranker,
+                    "baseline",
+                    timeout_seconds,
                 )
                 full_answer, full_context = await answer_question(
-                    settings, http, index, row, embeddings, rewrite_cache, reranker, "full"
+                    settings,
+                    http,
+                    index,
+                    row,
+                    embeddings,
+                    rewrite_cache,
+                    reranker,
+                    "full",
+                    timeout_seconds,
                 )
                 item["judgement"] = await judge_pair(
                     settings,
@@ -277,6 +294,7 @@ async def run(limit: int) -> tuple[list[dict[str, Any]], str, Settings]:
                     full_answer,
                     baseline_context,
                     full_context,
+                    timeout_seconds,
                 )
             except Exception as error:  # noqa: BLE001
                 message = f"{row['id']}：{type(error).__name__}: {error}"
@@ -284,7 +302,20 @@ async def run(limit: int) -> tuple[list[dict[str, Any]], str, Settings]:
                 errors.append(message)
             rows.append(item)
         report = render_report(rows, settings, provider.identity, errors)
-        return rows, report, settings
+        return {
+            "rows": rows,
+            "report": report,
+            "settings": settings,
+            "provider_identity": provider.identity,
+            "errors": errors,
+        }
+
+
+async def run(limit: int) -> tuple[list[dict[str, Any]], str, Settings]:
+    """兼容旧调用：使用环境配置执行一次答案评测。"""
+    settings = rag_eval.evaluation_settings()
+    summary = await run_evaluation(settings, limit=limit)
+    return summary["rows"], summary["report"], summary["settings"]
 
 
 def main() -> int:
@@ -292,15 +323,28 @@ def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="RAG 答案正确率评测")
     parser.add_argument("--limit", type=int, default=20, help="参与评测的问答对数量")
+    parser.add_argument("--embedding", choices=("auto", "hash"), default="auto")
+    parser.add_argument("--timeout", type=float, default=45, help="单次回答或评判超时秒数")
+    parser.add_argument("--refresh-rewrites", action="store_true", help="忽略改写缓存重新生成")
     parser.add_argument("--no-write", action="store_true", help="只打印，不写文档")
     args = parser.parse_args()
-    _, report, _ = asyncio.run(run(args.limit))
+    settings = rag_eval.evaluation_settings()
+    summary = asyncio.run(
+        run_evaluation(
+            settings,
+            limit=args.limit,
+            embedding_mode=args.embedding,
+            timeout_seconds=args.timeout,
+            refresh_rewrites=args.refresh_rewrites,
+        )
+    )
+    report = summary["report"]
     print(report)
     if not args.no_write:
         target = rag_eval.REPO_ROOT / "docs" / "rag-answer-eval.md"
         target.write_text(report, encoding="utf-8")
         print(f"报告已写入 {target}")
-    return 0
+    return 0 if not summary["errors"] else 1
 
 
 if __name__ == "__main__":

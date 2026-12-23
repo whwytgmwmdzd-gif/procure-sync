@@ -605,6 +605,100 @@ def render_report(
     return "\n".join(lines)
 
 
+def evaluation_settings(base: Settings | None = None) -> Settings:
+    """打开评测所需的改写与本地精排开关，保留传入的真实模型配置。"""
+    return (base or get_settings()).model_copy(
+        update={
+            "query_rewrite_enabled": True,
+            "rerank_enabled": True,
+            "rerank_provider": "local",
+            "rerank_model_path": str(MODEL_DIR),
+        }
+    )
+
+
+async def run_evaluation(
+    settings: Settings,
+    modes: list[str],
+    limit: int = 0,
+    embedding_mode: str = "auto",
+    refresh_rewrites: bool = False,
+) -> dict[str, Any]:
+    """执行检索评测并返回报告与结构化指标，供单脚本和统一入口复用。"""
+    documents = load_corpus()
+    queries = load_queries()
+    if limit > 0:
+        queries = queries[:limit]
+    chunks = build_chunks(documents, settings)
+    index = EvalIndex(documents, chunks)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10)) as http:
+        provider = await create_provider(settings, http, embedding_mode)
+        embeddings = EmbeddingCache(provider)
+        vectors = await embeddings.embed([chunk.content for chunk in chunks])
+        for chunk, vector in zip(chunks, vectors, strict=True):
+            chunk.embedding = vector
+        rewrite_cache = RewriteCache(
+            EVAL_DIR / "rewrite_cache.json",
+            settings,
+            refresh=refresh_rewrites,
+        )
+        reranker = create_reranker(settings, http)
+        if reranker is None and any(mode in {"rerank", "full"} for mode in modes):
+            print("警告：精排未启用，rerank/full 将回退 RRF 顺序")
+        results: dict[str, dict[str, Any]] = {}
+        for mode in modes:
+            print(f"运行模式：{mode}")
+            results[mode] = await run_mode(
+                mode,
+                index,
+                queries,
+                settings,
+                http,
+                embeddings,
+                rewrite_cache,
+                reranker,
+            )
+            print(
+                f"  Recall@3={results[mode]['recall@3']:.4f} "
+                f"Recall@5={results[mode]['recall@5']:.4f} "
+                f"MRR={results[mode]['mrr']:.4f} "
+                f"nDCG@5={results[mode]['ndcg@5']:.4f}"
+            )
+    uses_rewrite = any(mode in {"rewrite", "full"} for mode in modes)
+    uses_rerank = any(mode in {"rerank", "full"} for mode in modes)
+    if not uses_rewrite:
+        rewrite_note = "本次未启用（仅运行 baseline 等单查询模式）"
+    elif settings.llm_configured:
+        rewrite_note = "真实模型预生成并缓存结果；缓存缺失时在线改写"
+    else:
+        rewrite_note = "未配置模型，rewrite/full 回退原始问题"
+    if not uses_rerank:
+        rerank_note = "本次未启用"
+    elif reranker is not None:
+        rerank_note = f"本地 CrossEncoder `{MODEL_DIR.name}`"
+    else:
+        rerank_note = "精排未启用或模型目录缺失，回退 RRF"
+    report = render_report(
+        results,
+        provider.identity,
+        len(chunks),
+        len(documents),
+        len(queries),
+        rewrite_note,
+        rerank_note,
+    )
+    return {
+        "results": results,
+        "report": report,
+        "provider_identity": provider.identity,
+        "document_count": len(documents),
+        "chunk_count": len(chunks),
+        "query_count": len(queries),
+        "rewrite_note": rewrite_note,
+        "rerank_note": rerank_note,
+    }
+
+
 def main() -> int:
     """解析参数、构建索引、运行四种模式并输出报告。"""
     sys.stdout.reconfigure(encoding="utf-8")
@@ -623,83 +717,18 @@ def main() -> int:
     modes = [item.strip() for item in args.modes.split(",") if item.strip()]
     if not modes:
         raise SystemExit("至少选择一种评测模式")
-    settings = get_settings().model_copy(
-        update={
-            "query_rewrite_enabled": True,
-            "rerank_enabled": True,
-            "rerank_provider": "local",
-            "rerank_model_path": str(MODEL_DIR),
-        }
+    settings = evaluation_settings()
+    print(f"语料与查询准备完成；模式 {', '.join(modes)}")
+    summary = asyncio.run(
+        run_evaluation(
+            settings,
+            modes,
+            limit=args.limit,
+            embedding_mode=args.embedding,
+            refresh_rewrites=args.refresh_rewrites,
+        )
     )
-    documents = load_corpus()
-    queries = load_queries()
-    if args.limit > 0:
-        queries = queries[: args.limit]
-    chunks = build_chunks(documents, settings)
-    index = EvalIndex(documents, chunks)
-    print(
-        f"语料 {len(documents)} 份，片段 {len(chunks)} 个；查询 {len(queries)} 条；"
-        f"模式 {', '.join(modes)}"
-    )
-
-    async def run() -> tuple[dict[str, dict[str, Any]], str]:
-        """在同一事件循环内完成向量、改写和精排调用。"""
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10)) as http:
-            provider = await create_provider(settings, http, args.embedding)
-            print(f"向量提供方：{provider.identity}")
-            embeddings = EmbeddingCache(provider)
-            vectors = await embeddings.embed([chunk.content for chunk in chunks])
-            for chunk, vector in zip(chunks, vectors, strict=True):
-                chunk.embedding = vector
-            rewrite_cache = RewriteCache(
-                EVAL_DIR / "rewrite_cache.json",
-                settings,
-                refresh=args.refresh_rewrites,
-            )
-            reranker = create_reranker(settings, http)
-            if reranker is None and any(mode in {"rerank", "full"} for mode in modes):
-                print("警告：精排未启用，rerank/full 将回退 RRF 顺序")
-            results: dict[str, dict[str, Any]] = {}
-            for mode in modes:
-                print(f"运行模式：{mode}")
-                results[mode] = await run_mode(
-                    mode,
-                    index,
-                    queries,
-                    settings,
-                    http,
-                    embeddings,
-                    rewrite_cache,
-                    reranker,
-                )
-                print(
-                    f"  Recall@3={results[mode]['recall@3']:.4f} "
-                    f"Recall@5={results[mode]['recall@5']:.4f} "
-                    f"MRR={results[mode]['mrr']:.4f} "
-                    f"nDCG@5={results[mode]['ndcg@5']:.4f}"
-                )
-            return results, provider.identity
-
-    results, provider_identity = asyncio.run(run())
-    rewrite_note = (
-        "真实模型预生成并缓存结果；缓存缺失时在线改写"
-        if settings.llm_configured
-        else "未配置模型，rewrite/full 回退原始问题"
-    )
-    rerank_note = (
-        f"本地 CrossEncoder `{MODEL_DIR.name}`"
-        if MODEL_DIR.is_dir()
-        else "模型目录缺失，精排回退 RRF"
-    )
-    report = render_report(
-        results,
-        provider_identity,
-        len(chunks),
-        len(documents),
-        len(queries),
-        rewrite_note,
-        rerank_note,
-    )
+    report = summary["report"]
     print(report)
     if not args.no_write:
         target = REPO_ROOT / "docs" / "rag-eval.md"
