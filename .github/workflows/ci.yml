@@ -1,0 +1,214 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_real_eval:
+        description: 运行真实模型回归并上传汇总报告
+        type: boolean
+        default: false
+      real_eval_limit:
+        description: 真实回归每层样本数
+        type: string
+        default: "3"
+      real_eval_min_agent_rate:
+        description: 真实 Agent 最低成功率（百分比）
+        type: string
+        default: "60"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "20"
+  PNPM_VERSION: "11.27.1"
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  ai:
+    name: AI lint、测试与离线评测
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/ai
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: apps/ai/pyproject.toml
+
+      - name: 安装 AI 依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: ruff
+        run: python -m ruff check .
+
+      - name: pytest
+        run: python -m pytest -q
+
+      - name: 20 条 mock 评估
+        run: python scripts/run_eval.py --no-write
+
+      - name: 离线 hash 检索评测
+        run: |
+          python scripts/eval_suite.py \
+            --mode mock \
+            --layers retrieval \
+            --embedding hash \
+            --retrieval-modes baseline \
+            --metric-mode baseline \
+            --min-recall3 0.40 \
+            --min-recall5 0.40 \
+            --min-mrr 0.40 \
+            --min-ndcg5 0.40 \
+            --no-write
+
+  web:
+    name: Web 类型检查与生产构建
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 类型检查
+        run: pnpm --filter web lint
+
+      - name: 生产构建
+        run: pnpm --filter web build
+
+  api:
+    name: API 类型检查与生产构建
+    runs-on: ubuntu-latest
+    env:
+      # prisma generate 只解析 schema，不连接数据库；固定占位连接串避免缺失环境变量。
+      DATABASE_URL: postgresql://procure:procure@localhost:5432/procure_sync?schema=public
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 类型检查
+        run: pnpm --filter api lint
+
+      - name: Prisma 生成与生产构建
+        run: pnpm --filter api build
+
+  compose:
+    name: Docker Compose 配置校验
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 校验主栈
+        run: docker compose --env-file .env.example -f docker-compose.yml config --quiet
+
+      - name: 校验 n8n 本地栈
+        run: docker compose --env-file .env.example -f docker-compose.n8n.yml config --quiet
+
+      - name: 校验 n8n 服务器栈
+        run: docker compose --env-file .env.example -f docker-compose.n8n-server.yml config --quiet
+
+  real-model-eval:
+    name: 真实模型回归（手动）
+    if: github.event_name == 'workflow_dispatch' && inputs.run_real_eval
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/ai
+    env:
+      AI_EVAL_REAL: "1"
+      AI_LLM_API_KEY: ${{ secrets.AI_LLM_API_KEY }}
+      AI_LLM_BASE_URL: ${{ secrets.AI_LLM_BASE_URL || 'https://api.openai.com/v1' }}
+      AI_LLM_MODEL: ${{ secrets.AI_LLM_MODEL || 'gpt-4o-mini' }}
+      AI_EMBEDDING_BASE_URL: ${{ secrets.AI_EMBEDDING_BASE_URL }}
+      AI_EMBEDDING_API_KEY: ${{ secrets.AI_EMBEDDING_API_KEY }}
+      AI_EMBEDDING_MODEL: ${{ secrets.AI_EMBEDDING_MODEL }}
+      AI_EMBEDDING_DIM: "1024"
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: apps/ai/pyproject.toml
+
+      - name: 安装 AI 依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: 检查模型密钥
+        run: |
+          if [ -z "${AI_LLM_API_KEY}" ]; then
+            echo "::error::未配置 AI_LLM_API_KEY Secret，真实模型回归不会在无密钥时静默通过。"
+            exit 1
+          fi
+
+      - name: 运行真实回归
+        run: |
+          mkdir -p artifacts
+          python scripts/eval_suite.py \
+            --mode real \
+            --layers agent,retrieval,answer \
+            --limit "${{ inputs.real_eval_limit || '3' }}" \
+            --timeout 60 \
+            --embedding auto \
+            --retrieval-modes baseline,rewrite \
+            --metric-mode baseline \
+            --min-agent-rate "${{ inputs.real_eval_min_agent_rate || '60' }}" \
+            --report-md artifacts/eval-summary.md \
+            --report-json artifacts/eval-summary.json
+
+      - name: 上传评测报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-model-eval
+          path: apps/ai/artifacts/*
+          if-no-files-found: warn
