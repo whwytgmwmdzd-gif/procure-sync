@@ -38,6 +38,14 @@ class Settings(BaseSettings):
     n8n_webhook_url: str = ""
     # FastAPI 与 n8n 共享的内部请求密钥，避免公开 Webhook 被任意调用。
     n8n_bridge_token: SecretStr = SecretStr("")
+    # MCP 工具平台总开关；默认关闭，显式开启后才允许外部 MCP 客户端访问。
+    mcp_enabled: bool = False
+    # MCP 会话空闲有效期；进程内会话超时后客户端需重新 initialize。
+    mcp_session_ttl_seconds: int = Field(default=1800, ge=60, le=86400)
+    # 进程内最多保留的 MCP 会话数，超过后淘汰最久未使用的会话。
+    mcp_max_sessions: int = Field(default=256, ge=1, le=4096)
+    # MCP 额外允许的浏览器 Origin；为空时沿用 AI_CORS_ORIGINS，非浏览器客户端可不带 Origin。
+    mcp_allowed_origins: str = ""
     # 向量配置任一项填写后必须补齐，避免意外混用本地与远程向量。
     embedding_base_url: str = ""
     # 远程向量接口凭据不会输出到健康检查。
@@ -153,6 +161,12 @@ class Settings(BaseSettings):
             [(key, value) for key, value in parse_qsl(parts.query) if key != "schema"]
         )
         return urlunsplit(parts._replace(query=query))
+
+    @property
+    def mcp_origin_allowlist(self) -> frozenset[str]:
+        """返回 MCP 允许的浏览器来源；未单独配置时复用现有 CORS 白名单。"""
+        raw = self.mcp_allowed_origins or self.cors_origins
+        return frozenset(item.strip() for item in raw.split(",") if item.strip())
 
 
 @lru_cache

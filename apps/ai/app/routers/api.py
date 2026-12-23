@@ -274,11 +274,16 @@ async def _record_confirmation_audit(
     error: Any = None,
     receipt: dict[str, Any] | None = None,
     tool_name: str = "",
+    source: str = "chat",
+    client: str = "",
+    run_id: str = "",
 ) -> None:
     """写入确认门禁审计；审计仓库异常只记日志，不影响确认或取消返回。"""
     store: ToolAuditStore = getattr(request.app.state, "audit_store", None) or get_audit_store()
     actor = user or {}
     resolved_tool = str(getattr(pending, "tool_name", "") or tool_name or "write_confirmation")
+    # 过期重放时原凭证已被删除，仍需用本次调用运行号留下可追溯审计。
+    resolved_run_id = run_id or str(getattr(pending, "trace_id", "") or "")
     error_payload = error if isinstance(error, dict) else {}
     # 只有真正通过确认门禁的动作才写确认人，取消、拒绝和失效仍由 user_id 标识操作账号。
     confirmed = confirmation_status == "confirmed"
@@ -305,14 +310,26 @@ async def _record_confirmation_audit(
         confirmed_role=str(actor.get("role") or "") if confirmed else "",
         confirmed_department=str(actor.get("department") or "") if confirmed else "",
         confirmed_at=datetime.now(UTC) if confirmed and actor else None,
-        run_id=str(getattr(pending, "trace_id", "") or ""),
-        trace_id=str(getattr(pending, "trace_id", "") or ""),
+        run_id=resolved_run_id,
+        trace_id=resolved_run_id,
         thread_id=str(getattr(pending, "thread_id", "") or ""),
         receipt_id=str((receipt or {}).get("id") or ""),
         source_scope=str((receipt or {}).get("source_scope") or ""),
+        source=source,
+        client=client,
         allowed=allowed,
         deny_reason=deny_reason,
     )
+
+
+async def record_confirmation_audit(
+    request: Request,
+    pending: Any | None,
+    user: dict[str, Any] | None,
+    **fields: Any,
+) -> None:
+    """供网页与 MCP 复用的确认门禁审计入口，默认来源保持 chat。"""
+    await _record_confirmation_audit(request, pending, user, **fields)
 
 
 def _normalized_time_range(
@@ -1405,6 +1422,9 @@ async def _legacy_confirm(
     authorization: str,
     business: BusinessAPI,
     user: dict[str, Any],
+    *,
+    source: str = "chat",
+    client: str = "",
 ) -> dict:
     """未带检查点的旧凭证仍按原逻辑直接创建，保持接口向后兼容。"""
     started = time.perf_counter()
@@ -1462,6 +1482,8 @@ async def _legacy_confirm(
             deny_reason="forbidden" if forbidden else "",
             error={"code": error.code, "message": error.message},
             receipt=receipt,
+            source=source,
+            client=client,
         )
         if unknown:
             return failure(
@@ -1496,6 +1518,8 @@ async def _legacy_confirm(
             confirmation_status="confirmed",
             error={"code": "write_unknown", "message": "确认创建结果未知"},
             receipt=receipt,
+            source=source,
+            client=client,
         )
         return failure(
             "write_unknown",
@@ -1521,8 +1545,32 @@ async def _legacy_confirm(
         confirmation_status="confirmed",
         result=created,
         receipt=receipt,
+        source=source,
+        client=client,
     )
     return {"ok": True, "data": {"request": created}, "error": None}
+
+
+async def execute_confirmed_write(
+    request: Request,
+    pending: Any,
+    authorization: str,
+    business: BusinessAPI,
+    user: dict[str, Any],
+    *,
+    source: str = "chat",
+    client: str = "",
+) -> dict:
+    """网页与 MCP 共用确认写入执行链路，只改变审计来源，不复制业务写入逻辑。"""
+    return await _legacy_confirm(
+        request,
+        pending,
+        authorization,
+        business,
+        user,
+        source=source,
+        client=client,
+    )
 
 
 async def _mark_legacy_receipt(

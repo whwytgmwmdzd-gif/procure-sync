@@ -11,7 +11,9 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from app.config import get_settings
 from app.db.connection import create_checkpoint_pool, create_pool
+from app.mcp.sessions import McpSessionStore
 from app.routers.api import router
+from app.routers.mcp import router as mcp_router
 from app.services.confirmations import ConfirmationStore
 from app.services.conversations import ConversationStore
 from app.services.tool_audit import ToolAuditStore, configure_audit_store
@@ -34,6 +36,11 @@ async def lifespan(application: FastAPI):
     application.state.confirmations = ConfirmationStore(
         application.state.settings.confirm_ttl_seconds,
         application.state.pool,
+    )
+    # MCP 会话只保存在进程内，重启后客户端重新 initialize 即可。
+    application.state.mcp_sessions = McpSessionStore(
+        ttl_seconds=application.state.settings.mcp_session_ttl_seconds,
+        max_sessions=application.state.settings.mcp_max_sessions,
     )
     # 会话与消息持久化到 ai schema，前端刷新后可恢复并按登录账号隔离。
     application.state.conversations = ConversationStore(application.state.pool)
@@ -81,6 +88,14 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[origin.strip() for origin in get_settings().cors_origins.split(",")],
     allow_methods=["GET", "POST", "PUT", "DELETE"],
-    allow_headers=["Content-Type", "Authorization"],
+    # MCP 客户端需要回传会话与协议版本头，浏览器预检必须显式放行并暴露响应头。
+    allow_headers=[
+        "Content-Type",
+        "Authorization",
+        "Mcp-Session-Id",
+        "MCP-Protocol-Version",
+    ],
+    expose_headers=["Mcp-Session-Id", "MCP-Protocol-Version"],
 )
 app.include_router(router)
+app.include_router(mcp_router)

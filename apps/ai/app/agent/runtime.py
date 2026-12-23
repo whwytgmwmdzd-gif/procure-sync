@@ -34,6 +34,8 @@ def build_graph_runtime(
     observer: Any = None,
     receipts: ToolReceiptStore | None = None,
     audits: ToolAuditStore | None = None,
+    source: str = "chat",
+    client: str = "",
 ) -> GraphRuntime:
     """装配工具运行时；Authorization 只存在于本次运行内存中。"""
     # 有数据库时复用应用级回执仓库；无数据库的测试直接使用内存实现，避免复用已关闭连接池。
@@ -60,6 +62,8 @@ def build_graph_runtime(
         department=str((user or {}).get("department") or ""),
         permissions=permissions_for_user(user),
         thread_id=thread_id,
+        source=source,
+        client=client,
     )
     return GraphRuntime(
         settings=settings,

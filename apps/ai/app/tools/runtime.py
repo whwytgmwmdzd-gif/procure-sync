@@ -450,6 +450,8 @@ class ToolRuntime:
             thread_id=context.thread_id,
             receipt_id=str(confirmation.get("receipt_id") or ""),
             source_scope=spec.source_scope if spec else "",
+            source=context.source,
+            client=context.client,
             allowed=allowed,
             deny_reason=deny_reason,
             duration_ms=execution.duration_ms,

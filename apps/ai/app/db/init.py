@@ -535,9 +535,24 @@ def initialize() -> None:
                 thread_id text NOT NULL DEFAULT '',
                 receipt_id text NOT NULL DEFAULT '',
                 source_scope text NOT NULL DEFAULT '',
+                source text NOT NULL DEFAULT 'chat',
+                client text NOT NULL DEFAULT '',
                 duration_ms integer NOT NULL DEFAULT 0,
                 created_at timestamptz NOT NULL DEFAULT now()
             )
+        """)
+        # 升级旧库：MCP 与网页共用审计表，用 source/client 区分入口和客户端。
+        connection.execute("""
+            ALTER TABLE ai.tool_audit_logs
+            ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'chat'
+        """)
+        connection.execute("""
+            ALTER TABLE ai.tool_audit_logs
+            ADD COLUMN IF NOT EXISTS client text NOT NULL DEFAULT ''
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS tool_audit_source_created_idx
+            ON ai.tool_audit_logs (source, created_at DESC)
         """)
         connection.execute("""
             CREATE INDEX IF NOT EXISTS tool_audit_created_idx

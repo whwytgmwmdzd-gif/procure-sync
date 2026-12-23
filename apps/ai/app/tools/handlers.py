@@ -85,6 +85,10 @@ class ToolContext:
     permissions: frozenset[str] = frozenset()
     # 当前 LangGraph 会话线程，确认凭证用它恢复暂停的图。
     thread_id: str = ""
+    # 工具调用来源：chat 表示网页助手，mcp 表示 MCP 客户端；审计据此区分入口。
+    source: str = "chat"
+    # MCP 客户端名称与版本摘要，仅用于审计展示，不参与权限判断。
+    client: str = ""
 
 
 def success(data: Any) -> dict[str, Any]:

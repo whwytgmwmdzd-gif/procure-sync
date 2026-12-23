@@ -96,6 +96,8 @@ def _row_to_item(row: dict[str, Any]) -> dict[str, Any]:
         "thread_id": str(row.get("thread_id") or ""),
         "receipt_id": str(row.get("receipt_id") or ""),
         "source_scope": str(row.get("source_scope") or ""),
+        "source": str(row.get("source") or "chat"),
+        "client": str(row.get("client") or ""),
         "duration_ms": int(row.get("duration_ms") or 0),
     }
 
@@ -137,6 +139,8 @@ class ToolAuditStore:
         thread_id: str = "",
         receipt_id: str = "",
         source_scope: str = "",
+        source: str = "chat",
+        client: str = "",
         allowed: bool = True,
         deny_reason: str = "",
         duration_ms: int = 0,
@@ -173,6 +177,8 @@ class ToolAuditStore:
             "thread_id": str(thread_id or ""),
             "receipt_id": str(receipt_id or ""),
             "source_scope": str(source_scope or ""),
+            "source": str(source or "chat"),
+            "client": str(client or "")[:160],
             "duration_ms": max(0, int(duration_ms or 0)),
         }
         if self.pool is None:
@@ -188,9 +194,10 @@ class ToolAuditStore:
                      confirmation_required, confirmation_status, confirmed_by,
                      confirmed_by_name, confirmed_role, confirmed_department, confirmed_at,
                      allowed, deny_reason, run_id, trace_id, thread_id, receipt_id,
-                     source_scope, duration_ms)
+                     source_scope, source, client, duration_ms)
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                        %s, %s)
                 RETURNING *
                 """,
                 (
@@ -221,6 +228,8 @@ class ToolAuditStore:
                     item["thread_id"],
                     item["receipt_id"],
                     item["source_scope"],
+                    item["source"],
+                    item["client"],
                     item["duration_ms"],
                 ),
             )
@@ -247,6 +256,7 @@ class ToolAuditStore:
         user_id: str,
         department: str,
         tool_name: str,
+        source: str,
         result_status: str,
         allowed: bool | None,
         read_write: str,
@@ -259,6 +269,7 @@ class ToolAuditStore:
             (not user_id or item["user_id"] == user_id)
             and (not department or item["department"] == department)
             and (not tool_name or item["tool_name"] == tool_name)
+            and (not source or item.get("source", "chat") == source)
             and (not result_status or item["result_status"] == result_status)
             and (allowed is None or item["allowed"] is allowed)
             and (not read_write or item["read_write"] == read_write)
@@ -272,6 +283,7 @@ class ToolAuditStore:
         user_id: str = "",
         department: str = "",
         tool_name: str = "",
+        source: str = "",
         result_status: str = "",
         allowed: bool | None = None,
         read_write: str = "",
@@ -292,6 +304,7 @@ class ToolAuditStore:
                         user_id=user_id,
                         department=department,
                         tool_name=tool_name,
+                        source=source,
                         result_status=result_status,
                         allowed=allowed,
                         read_write=read_write,
@@ -318,6 +331,9 @@ class ToolAuditStore:
         if tool_name:
             clauses.append("tool_name = %s")
             params.append(tool_name)
+        if source:
+            clauses.append("source = %s")
+            params.append(source)
         if result_status:
             clauses.append("result_status = %s")
             params.append(result_status)
