@@ -30,7 +30,18 @@
       aria-modal="false"
     >
       <header class="ai-header">
-        <div><strong>AI 助手</strong><small>工具调用 · 知识库引用 · 写操作需确认</small></div>
+        <div>
+          <div class="ai-header-title">
+            <strong>AI 助手</strong>
+            <span
+              class="ai-skill-badge"
+              :title="selectedSkill ? selectedSkill.knowledge_scope_summary : '默认通用助手'"
+            >
+              {{ selectedSkill ? `${selectedSkill.name} · v${selectedSkill.version}` : '通用' }}
+            </span>
+          </div>
+          <small>工具调用 · 知识库引用 · 写操作需确认</small>
+        </div>
         <div class="ai-header-actions">
           <button
             type="button"
@@ -128,7 +139,12 @@
           可以问库存、供应商或申请状态。创建供应商、物料或采购单时，助手会先收集并核对信息，确认后才写入系统。
         </p>
         <article v-for="(message, index) in messages" :key="index" :class="['ai-message', message.role]">
-          <strong>{{ message.role === 'user' ? '你' : 'AI 助手' }}</strong>
+          <div class="ai-message-head">
+            <strong>{{ message.role === 'user' ? '你' : 'AI 助手' }}</strong>
+            <small v-if="message.skill" class="ai-message-skill">
+              {{ message.skill.name }} · v{{ message.skill.version }}
+            </small>
+          </div>
           <ol v-if="message.tools?.length" class="ai-tools">
             <li v-for="tool in message.tools" :key="tool.id" :class="['ai-tool', tool.status]">
               <span class="ai-tool-dot" aria-hidden="true" />
@@ -265,6 +281,29 @@
         <p v-if="warning" class="ai-warning" role="status">{{ warning }}</p>
       </div>
       <form class="ai-form" @submit.prevent="send">
+        <div class="ai-skill-picker">
+          <label for="ai-skill">技能</label>
+          <el-select
+            id="ai-skill"
+            v-model="selectedSkillId"
+            class="ai-skill-select"
+            size="small"
+            placeholder="通用"
+            aria-label="选择技能"
+            :disabled="loading || skillsLoading"
+          >
+            <el-option label="通用（不选技能）" value="" />
+            <el-option
+              v-for="skill in skills"
+              :key="skill.id"
+              :label="`${skill.name} · v${skill.version}`"
+              :value="skill.id"
+            />
+          </el-select>
+          <small class="ai-skill-desc">
+            {{ selectedSkill ? selectedSkill.description : '默认通用助手，不限制技能范围。' }}
+          </small>
+        </div>
         <label for="ai-question">你的问题</label>
         <textarea id="ai-question" v-model="input" placeholder="例如：抗磨液压油库存还剩多少，不够的话帮我建一条采购申请"
           :disabled="loading" maxlength="4000" rows="3" />
@@ -410,6 +449,7 @@ import {
   getAiMemorySettings,
   listAiConversations,
   listAiMemories,
+  listAiSkills,
   listMyAiFeedback,
   revokeAiFeedback,
   saveAiFeedback,
@@ -421,6 +461,7 @@ import {
   type AiMessage,
   type AiMemory,
   type AiMemoryKind,
+  type AiSkill,
   type AiToolResultEvent
 } from '@/api/ai'
 import { useUserStore } from '@/stores/user'
@@ -455,6 +496,7 @@ watch(opened, (open) => {
     if (!historyInitialized) {
       historyInitialized = true
       void refreshConversations(true)
+      void refreshSkills()
     }
   } else if (!standalone.value) {
     document.body.classList.remove('ai-panel-open')
@@ -466,6 +508,16 @@ watch(opened, (open) => {
 })
 /** 当前输入仅保存在内存，不写浏览器存储。 */
 const input = ref('')
+/** 当前账号可用技能列表，打开助手时按权限拉取。 */
+const skills = ref<AiSkill[]>([])
+/** 技能列表加载状态，加载期间禁用技能选择避免误操作。 */
+const skillsLoading = ref(false)
+/** 当前选择的技能标识；空串表示通用、不选择技能。 */
+const selectedSkillId = ref('')
+/** 当前选中的技能模板，用于页头标签与输入区简介展示。 */
+const selectedSkill = computed(() =>
+  skills.value.find((item) => item.id === selectedSkillId.value)
+)
 /** 历史消息随退出登录卸载而清除，避免跨账号残留。 */
 const messages = ref<AiMessage[]>([])
 /** 当前登录账号可见的历史会话摘要。 */
@@ -613,6 +665,26 @@ async function hydrateFeedback(items: AiMessage[]): Promise<void> {
   }
 }
 
+/** 拉取当前账号可用技能；失败时退回通用模式，不阻断对话。 */
+async function refreshSkills(): Promise<void> {
+  if (skillsLoading.value) return
+  skillsLoading.value = true
+  try {
+    skills.value = await listAiSkills(accessToken())
+    // 已选技能若因权限变化不再可用，立即回退通用，避免下一轮请求被拒绝。
+    if (
+      selectedSkillId.value
+      && !skills.value.some((item) => item.id === selectedSkillId.value)
+    ) {
+      selectedSkillId.value = ''
+    }
+  } catch {
+    skills.value = []
+  } finally {
+    skillsLoading.value = false
+  }
+}
+
 /** 把历史会话更新时间格式化为紧凑的本地日期。 */
 function formatConversationTime(value: string): string {
   const date = new Date(value)
@@ -663,6 +735,7 @@ function startNewConversation(): void {
   stop()
   messages.value = []
   activeConversationId.value = ''
+  selectedSkillId.value = ''
   warning.value = ''
   historyError.value = ''
   historyOpen.value = false
@@ -1032,6 +1105,12 @@ async function runTurn(index: number): Promise<void> {
   loading.value = true
   warning.value = ''
   controller = new AbortController()
+  // 记录本轮选中的技能，发送期间选择器禁用，保证请求与回显一致。
+  const activeSkillId = selectedSkillId.value || undefined
+  const activeSkill = selectedSkill.value
+  message.skill = activeSkill
+    ? { id: activeSkill.id, name: activeSkill.name, version: activeSkill.version }
+    : undefined
   // 只回传用户与助手的纯文本，工具过程和引用不进入下一轮模型上下文。
   const context = messages.value
     .slice(0, index)
@@ -1070,6 +1149,9 @@ async function runTurn(index: number): Promise<void> {
           message.handoff = handoff
           scrollToBottom()
         },
+        onSkill: (skill) => {
+          message.skill = skill
+        },
         onToolCall: (call) => {
           message.tools ??= []
           message.tools.push({
@@ -1098,7 +1180,8 @@ async function runTurn(index: number): Promise<void> {
         }
       },
       accessToken(),
-      activeConversationId.value || undefined
+      activeConversationId.value || undefined,
+      activeSkillId
     )
   } catch (cause) {
     if (!controller.signal.aborted) {
@@ -1202,6 +1285,7 @@ onMounted(() => {
   if (standalone.value && !historyInitialized) {
     historyInitialized = true
     void refreshConversations(true)
+    void refreshSkills()
   }
 })
 
@@ -1240,6 +1324,8 @@ onBeforeUnmount(() => {
 .ai-header { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--ps-line); background: var(--ps-surface-soft); color: var(--ps-ink); }
 .ai-header > div:first-child { min-width: 0; }
 .ai-header strong { font-size: 15px; letter-spacing: .02em; }
+.ai-header-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ai-skill-badge { display: inline-flex; max-width: 220px; align-items: center; padding: 2px 7px; border: 1px solid color-mix(in srgb, var(--ps-mint-strong) 26%, var(--ps-line)); border-radius: 999px; background: var(--ps-mint-soft); color: var(--ps-mint-strong); font-size: 10px; font-weight: 600; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-header small { display: block; margin-top: 4px; color: var(--ps-muted); font-size: 11px; }
 .ai-header-actions { display: flex; flex: none; align-items: center; gap: 5px; }
 .ai-header button { width: 32px; height: 32px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--ps-muted); font-size: 22px; line-height: 1; cursor: pointer; transition: background-color .18s ease, color .18s ease, border-color .18s ease; }
@@ -1265,6 +1351,8 @@ onBeforeUnmount(() => {
 .ai-message { margin-bottom: 12px; padding: 11px 12px; background: var(--ps-surface-muted); border: 1px solid var(--ps-line-soft); border-radius: 11px; overflow-wrap: anywhere; }
 .ai-message.user { background: var(--ps-mint-soft); border-color: color-mix(in srgb, var(--ps-mint-strong) 26%, var(--ps-line)); }
 .ai-message strong { font-size: 12px; color: var(--ps-muted); }
+.ai-message-head { display: flex; align-items: center; gap: 7px; }
+.ai-message-skill { color: var(--ps-mint-strong); font-size: 10px; }
 .ai-message p { margin: 6px 0 0; white-space: pre-wrap; font-size: 14px; line-height: 1.6; }
 .ai-thinking { color: var(--ps-muted); }
 .ai-markdown { margin-top: 6px; font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
@@ -1349,6 +1437,10 @@ onBeforeUnmount(() => {
 .ai-success { color: var(--el-color-success); font-size: 13px; }
 .ai-link { border: 0; background: none; color: var(--el-color-primary); font-size: 12px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .ai-form { padding: 13px 16px 15px; border-top: 1px solid var(--ps-line); background: var(--ps-surface); }
+.ai-skill-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 9px; margin-bottom: 9px; }
+.ai-form .ai-skill-picker > label { display: inline-flex; flex: none; margin: 0; color: var(--ps-muted); font-size: 11px; }
+.ai-skill-select { width: 190px; }
+.ai-skill-desc { flex: 1; min-width: 120px; color: var(--ps-muted); font-size: 11px; line-height: 1.45; }
 .ai-panel.is-fullscreen .ai-form, .ai-panel:fullscreen .ai-form { padding-right: max(20px, calc((100vw - 1120px) / 2)); padding-left: max(20px, calc((100vw - 1120px) / 2)); }
 .ai-form label { display: block; margin-bottom: 6px; font-size: 12px; }
 .ai-form textarea { box-sizing: border-box; width: 100%; resize: none; padding: 10px 12px; border: 1px solid var(--ps-line); border-radius: 9px; background: var(--ps-input); color: var(--ps-text); font: inherit; transition: box-shadow .18s ease, background-color .18s ease; }

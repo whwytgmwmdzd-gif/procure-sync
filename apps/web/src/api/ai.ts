@@ -331,6 +331,32 @@ export interface AiMessage {
   handoff?: AiHandoff
   /** 本轮实际注入的长期记忆条数，用于轻量提示。 */
   memoryCount?: number
+  /** 本轮选择的技能模板摘要，用于消息与页头回显。 */
+  skill?: AiSkillRef
+}
+
+/** 技能模板的轻量引用，仅包含回显名称与版本所需字段。 */
+export interface AiSkillRef {
+  /** 技能稳定标识。 */
+  id: string
+  /** 技能展示名称。 */
+  name: string
+  /** 技能模板版本号。 */
+  version: string
+}
+
+/** 当前账号可用的技能模板摘要，来自后端 Skill 列表接口。 */
+export interface AiSkill extends AiSkillRef {
+  /** 一句话简介，选择入口用于说明适用场景。 */
+  description: string
+  /** 允许模型调用的工具白名单。 */
+  allowed_tools: string[]
+  /** 知识范围结构化摘要，各维度内为 OR、维度间为 AND。 */
+  knowledge_scope: Record<string, string[]>
+  /** 面向页面的知识范围中文说明。 */
+  knowledge_scope_summary: string
+  /** 模板是否启用。 */
+  enabled: boolean
 }
 
 /** 工具调用开始事件。 */
@@ -385,6 +411,18 @@ export interface AiStreamHandlers {
   onMemory?: (summary: { used: boolean; count: number; kinds: string[] }) => void
   /** 本轮已转人工并挂起等待。 */
   onHandoff?: (handoff: AiHandoff) => void
+  /** 服务端确认的本轮技能标识与版本。 */
+  onSkill?: (skill: AiSkillRef) => void
+}
+
+/** 读取当前账号可用技能；匿名请求只拿到无需业务工具的公共技能。 */
+export async function listAiSkills(accessToken?: string): Promise<AiSkill[]> {
+  const response = await fetch(`${aiBaseUrl()}/api/ai/skills`, {
+    headers: aiHeaders(accessToken)
+  })
+  if (!response.ok) throw new Error(await aiError(response, '加载技能列表失败'))
+  const payload = await response.json() as { items: AiSkill[] }
+  return payload.items
 }
 
 /** AI 服务基地址，Compose 中使用同源路径；知识库管理接口复用同一入口。 */
@@ -552,13 +590,15 @@ export async function deleteAiConversation(
  * @param handlers 文字、来源、告警与工具事件回调
  * @param accessToken 当前登录令牌，工具调用需要转发给 NestJS 校验权限
  * @param threadId 当前会话标识，首次由服务端返回，后续请求复用
+ * @param skillId 可选技能模板标识，不传时保持默认通用助手行为
  */
 export async function streamAiChat(
   messages: AiMessage[],
   signal: AbortSignal,
   handlers: AiStreamHandlers,
   accessToken?: string,
-  threadId?: string
+  threadId?: string,
+  skillId?: string
 ): Promise<void> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
@@ -569,11 +609,12 @@ export async function streamAiChat(
     body: JSON.stringify({
       messages: messages.map(({ role, content }) => ({ role, content })),
       use_knowledge_base: true,
-      ...(threadId ? { thread_id: threadId } : {})
+      ...(threadId ? { thread_id: threadId } : {}),
+      ...(skillId ? { skill_id: skillId } : {})
     }),
     signal
   })
-  if (!response.ok) throw new Error(`AI 请求失败（${response.status}）`)
+  if (!response.ok) throw new Error(await aiError(response, 'AI 请求失败'))
   if (!response.body) throw new Error('浏览器未取得 AI 响应流')
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -666,6 +707,14 @@ function handleFrame(eventName: string, payload: Record<string, unknown>, handle
   }
   if (eventName === 'handoff') {
     handlers.onHandoff?.(payload as unknown as AiHandoff)
+    return
+  }
+  if (eventName === 'skill') {
+    handlers.onSkill?.({
+      id: String(payload.id || ''),
+      name: String(payload.name || ''),
+      version: String(payload.version || '')
+    })
   }
 }
 
