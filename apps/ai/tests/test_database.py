@@ -13,6 +13,7 @@ from pydantic import SecretStr
 from pypdf import PdfWriter
 from pypdf.generic import DictionaryObject, NameObject, NumberObject, StreamObject
 
+from app.a2a.store import A2ATaskStore
 from app.agent.graph import build_agent_graph, graph_config, resume_graph
 from app.agent.runtime import build_graph_runtime
 from app.config import get_settings
@@ -115,6 +116,86 @@ def test_windows_launcher_uses_selector():
             await connection.close()
 
         runner.run(check())
+
+
+def test_a2a_task_persistence_and_event_replay():
+    """A2A 表可重复初始化；任务、产物和事件在连接池间持久化并可回放。"""
+    initialize()
+    initialize()
+    settings = get_settings()
+    task_id = str(uuid4())
+    context_id = str(uuid4())
+
+    async def exercise():
+        """直接验证仓储读写、事件序号与取消状态，不启动 HTTP 服务。"""
+        pool = create_pool()
+        async with pool:
+            store = A2ATaskStore(pool)
+            created = await store.create(
+                task_id=task_id,
+                context_id=context_id,
+                user={
+                    "id": "db-test-user",
+                    "displayName": "数据库测试",
+                    "role": "admin",
+                    "department": "采购部",
+                },
+                skill_id="inventory-status",
+                message={
+                    "kind": "message",
+                    "role": "user",
+                    "parts": [{"kind": "text", "text": "查询库存"}],
+                    "messageId": str(uuid4()),
+                },
+                metadata={"source": "a2a"},
+            )
+            assert created["id"] == task_id
+            artifact = {
+                "artifactId": str(uuid4()),
+                "name": "工具结果",
+                "parts": [{"kind": "data", "data": {"tool": "get_inventory"}}],
+            }
+            await store.add_artifact(task_id, artifact)
+            working = await store.set_state(task_id, "working")
+            assert working is not None and working["state"] == "working"
+            seq = await store.add_event(
+                task_id,
+                "status-update",
+                {"kind": "status-update", "taskId": task_id, "final": False},
+            )
+            assert seq > 0
+            events = await store.list_events(task_id, 0)
+            assert events and events[-1]["seq"] == seq
+            status, canceled = await store.cancel(
+                task_id,
+                {
+                    "kind": "message",
+                    "role": "agent",
+                    "parts": [{"kind": "text", "text": "已取消"}],
+                    "messageId": str(uuid4()),
+                },
+            )
+            assert status == "ok" and canceled is not None
+            fetched = await store.get(task_id)
+            assert fetched is not None
+            assert fetched["state"] == "canceled"
+            assert fetched["artifacts"][0]["artifactId"] == artifact["artifactId"]
+            repeated = await store.append_user_message(
+                task_id,
+                {
+                    "kind": "message",
+                    "role": "user",
+                    "parts": [{"kind": "text", "text": "继续"}],
+                    "messageId": str(uuid4()),
+                },
+            )
+            assert repeated is None
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        with psycopg.connect(settings.database_dsn) as connection:
+            connection.execute("DELETE FROM ai.a2a_tasks WHERE id = %s", (task_id,))
 
 
 def test_confirmation_store_is_shared_across_instances():
