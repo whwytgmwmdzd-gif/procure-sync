@@ -102,6 +102,7 @@
 | `allowed`、`deny_reason` | 是否允许与拒绝原因编码（无权限、工具停用、熔断、未确认、跨账号确认、业务越权等） |
 | `run_id`、`trace_id`、`thread_id`、`receipt_id` | 与运行、工具 trace、LangGraph 会话线程和 3A 确认回执关联 |
 | `source_scope`、`duration_ms` | 来源接口与执行耗时 |
+| `source`、`client` | 调用入口（`chat` / `mcp`）与 MCP 客户端名称/版本；旧记录默认 `chat` |
 
 索引覆盖创建时间倒序、用户+时间、部门+时间、工具+时间、结果/允许+时间与运行关联。
 
@@ -118,6 +119,8 @@
 - n8n 原生 Webhook 分支中的内部 HTTP 工具由 n8n 直接调用 NestJS，不经过 FastAPI `ToolRuntime`，
   因此不写入 `ai.tool_audit_logs`；该分支仍受 NestJS 业务权限与部门隔离约束。网页助手默认的
   FastAPI Agent 后端覆盖完整工具审计。
+- MCP 客户端经 `/api/ai/mcp` 调用的工具同样经过 `ToolRuntime`，审计 `source='mcp'` 并记录
+  `client`；确认门禁的 `confirm_write` 也写入同一来源标记。详见 [docs/mcp-server.md](mcp-server.md)。
 
 ### 保留策略
 

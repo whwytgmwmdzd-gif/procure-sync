@@ -134,6 +134,14 @@
 - “确认回执”页签：按状态、写入工具、确认人、日期筛选；详情抽屉展示确认人、角色、时间、参数摘要、预览、三态结果、错误、业务单号、`run_id`/`thread_id` 与幂等键；`unknown` 回执可人工处置并留痕。
 - 互跳：工具清单、审计页与观测页顶部可互相跳转；审计字段和行级规则见 [docs/access-control.md](access-control.md)。
 
+## MCP 工具入口
+
+第 4 阶段 A 新增 `POST /api/ai/mcp`，把同一份工具注册表暴露为 MCP Streamable HTTP 工具服务。
+MCP 的 `tools/list` 直接读取本页工具目录，`tools/call` 继续经过 `ToolRuntime`、权限矩阵、
+确认 token、回执与审计；写工具首次调用只返回待确认草案，第二次携带
+`arguments.confirmation_token` 才执行。端点、客户端配置、审计 `source=mcp` 与限制见
+[docs/mcp-server.md](mcp-server.md)。
+
 ## 旧版写草稿收口
 
 n8n 时代的 `/api/ai/write-drafts/*` 多轮写草稿接口默认下线：

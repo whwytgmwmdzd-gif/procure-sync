@@ -443,3 +443,8 @@ packages/shared     前后端共享的 DTO 类型（仅类型，不含运行时�
 - 任务拆分：先把部门范围、默认部门与跨部门权限抽成公共函数，再统一接入供应商、采购申请、审批、询价报价、订单、库存、发票付款与统计的列表过滤和单条二次校验；随后新增独立工具审计表，覆盖工具执行、确认门禁、拒绝与取消留痕；最后补管理员审计 API、`/ai/audit` 页面、页面互跳与文档。
 - AI 生成：`department-scope.ts`、Prisma 部门字段与 `20261223000000_department_row_scope` 迁移、业务 service/controller/DTO 部门校验；`app/services/tool_audit.py`、`ai.tool_audit_logs` 建表与六个索引、`ToolRuntime`/确认节点/确认与取消路由审计、`/api/ai/audit-logs` 系列接口与工具 `data_scope`；Web 端 `api/audit.ts`、`ToolAuditView.vue`、路由与菜单、工具清单/观测页互跳；`docs/access-control.md`、工具平台与观测文档、AI README 更新。
 - 审查修改：修正部门条件与关键字 OR 的合并，订单入库、付款、审批等单条操作增加归属二次校验与并发部门条件；确认审计仅在实际确认成功后填写确认人，拒绝、取消与失效仍保留操作账号。临时 PostgreSQL 实测历史数据回填、两次迁移幂等、部门索引与角色授权；`pytest` `138 passed, 7 skipped`、`ruff`、20/20 mock 评估、hash 检索四项阈值、API 访问控制测试、API lint、含引擎的 Prisma 生成与 Nest 构建、Web 类型检查与生产构建、三套 Compose 配置通过；额外临时库连续两次 `app.db.init` 验证 `ai.tool_audit_logs` 与六个索引。审计页真实管理员浏览器点验与 n8n 原生分支工具审计待验证。
+
+### MCP Server 工具平台
+- 任务拆分：先确认官方 MCP Python SDK 缺失后手写 JSON-RPC 2.0 与 Streamable HTTP 会话层，再把注册表映射为 `tools/list`、复用 `ToolRuntime` 执行只读工具，写工具通过一次性确认 token 二次调用执行，最后补审计来源/客户端字段、演示脚本、回归测试与文档。
+- AI 生成：`app/mcp/protocol.py`、`app/mcp/sessions.py`、`app/routers/mcp.py`、`/api/ai/mcp` 端点、`ToolContext.source/client`、`ai.tool_audit_logs.source/client` 增量列、`scripts/mcp_demo.py`、`tests/test_mcp_server.py`、`docs/mcp-server.md`、`.env.example` 与三套 Compose 环境透传、AI README 与工具/鉴权文档更新。
+- 审查修改：修正确认审计在 token 已被重放消费后缺少 `run_id` 的问题，改为用本次 MCP 调用运行号补足；确认 `tools/list` 的 inputSchema 直接由 Pydantic 生成，仅给写工具追加保留字段 `confirmation_token`；验证未认证、未知方法、非法参数、无权限、跨部门拒绝、写工具未确认不落库、确认后仅写一次、他人/过期/重放 token 拒绝、工具名不匹配不消费 token、审计 `source=mcp` 与审计失败隔离。实测 `pytest` `147 passed, 7 skipped`、`ruff`、mock 演示 `ok=true`/`audit_ok=true`；真实 MCP 客户端与真实写库确认未在运行中的 8000 服务上执行，待部署后联调。

@@ -177,3 +177,12 @@ health 实际返回 HTTP 200：
 - 离线基础评测已验证可强制 `--embedding hash` 运行，不依赖外网；真实向量与精排模型均来自本机缓存，模型权重不入库。
 - 验证：`ruff check .` 通过；`pytest` 为 `94 passed, 7 skipped`；`python scripts/rag_eval.py --modes baseline,rewrite,rerank,full` 生成 `docs/rag-eval.md`；`python scripts/rag_answer_eval.py --limit 24` 生成 `docs/rag-answer-eval.md`。
 - 未验证：HTTP 精排对真实 TEI / SiliconFlow 服务的成功率与鉴权；生产 PostgreSQL + pgvector 下多查询并发召回的执行计划；本地 CrossEncoder 在低端 CPU 和高并发下的延迟；改写与精排未接入 n8n 分支。
+
+## MCP Server 工具平台（2026-12-23）
+
+- 新增 `app/mcp/` 手写 JSON-RPC 2.0 协议层与进程内会话仓库，`POST /api/ai/mcp` 支持 `initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`；主支持 `2025-06-18`，兼容 `2025-03-26`，`GET` 无服务端 SSE 流时返回 405。
+- `tools/list` 由 `app/tools/registry.py` 与 Pydantic JSON Schema 生成，按当前用户权限过滤并排除管理员停用工具；`tools/call` 复用 `ToolRuntime`，只读工具直接执行，写工具首次只返回 `pending_confirmation` 与一次性 token，第二次携带 `arguments.confirmation_token` 才进入现有确认写入链路。
+- `ToolContext` 新增 `source`/`client`，`ai.tool_audit_logs` 新增 `source`/`client` 列；确认审计 `action=confirm_write` 记录确认人、部门、回执与 `run_id`，审计写入失败不影响工具返回。
+- mock 演示脚本 `scripts/mcp_demo.py` 在临时端口启动 mock 业务与临时 MCP 实例：`tools/list` 返回 11 个工具，库存与供应商工具成功；写工具首次草案未落库，确认后 mock 业务写入 1 次并返回 `PR-MCP-DEMO-001`；重放 token 返回 `confirmation_expired`；5 条审计全部 `source=mcp`，`ok=true`、`audit_ok=true`、退出码 0。
+- 验证：`ruff check .` 通过；`pytest` 为 `147 passed, 7 skipped`（新增 MCP 9 项）；20 条 mock 评估 `20/20`；hash-v1 检索 Recall@3/5、MRR、nDCG@5 分别为 0.4313/0.4313/0.4313/0.4281，四项 0.40 阈值通过；三套 `docker compose config --quiet` 通过；临时 PostgreSQL 库连续执行两次 `python -m app.db.init` 均成功，验证 `tool_audit_logs.source/client` 与 `tool_audit_source_created_idx` 后删除临时库。
+- 未验证：未重启运行中的 8000 AI 服务，未在 Cursor / Claude Desktop 真实界面完成连接与工具调用；live 模式真实写库确认需部署后使用受控账号执行；管理页暂未展示 `source/client` 列。

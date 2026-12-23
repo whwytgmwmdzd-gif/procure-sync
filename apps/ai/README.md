@@ -133,6 +133,10 @@ Linux/macOS 使用 `.venv/bin/python`。也可使用 `uv venv --python 3.11`、`
 | `AI_AGENT_TIMEOUT_SECONDS` | `30`，整轮对话墙钟上限，包含模型与工具耗时 |
 | `AI_TOOL_TIMEOUT_SECONDS` | `8`，单个工具默认超时 |
 | `AI_CONFIRM_TTL_SECONDS` | `300`，写入类工具确认 token 有效期 |
+| `AI_MCP_ENABLED` | `false`；MCP Streamable HTTP 端点总开关，开启后 `/api/ai/mcp` 可用 |
+| `AI_MCP_SESSION_TTL_SECONDS` | `1800`；MCP 进程内会话空闲有效期 |
+| `AI_MCP_MAX_SESSIONS` | `256`；MCP 进程内会话上限 |
+| `AI_MCP_ALLOWED_ORIGINS` | 空；MCP 浏览器 Origin 白名单，空时沿用 `AI_CORS_ORIGINS` |
 | `AI_LEGACY_WRITE_DRAFTS_ENABLED` | `false`；n8n 旧多轮写草稿接口默认返回 410，仅迁移排障时临时开启 |
 | `AI_HANDOFF_AMOUNT_THRESHOLD` | `50000`，达到该金额建议转采购员复核；0 关闭金额条件 |
 | `VITE_AI_BASE_URL` | 本地前端默认 `http://localhost:8000`；Compose 默认 `/` 走 Nginx 同源代理，属于构建时配置 |
@@ -231,6 +235,7 @@ curl -X PUT http://localhost:8000/api/ai/preferences \
 | `POST /api/ai/confirm` | `{ok, data: {request}, error}`；消费 token 后恢复图并创建申请 |
 | `POST /api/ai/cancel` | `{ok, data: {cancelled}, error}`；消费 token 并取消图中断，不写业务表 |
 | `GET /api/ai/tools` | 管理员工具目录：参数 schema、读写类型、权限、数据范围 `data_scope`、确认要求、超时/重试/熔断与启用状态 |
+| `POST /api/ai/mcp` | MCP Streamable HTTP JSON-RPC：`initialize`、`ping`、`tools/list`、`tools/call`；需 `Authorization: Bearer` 与 `Mcp-Session-Id` |
 | `PUT /api/ai/tools/{name}` | 管理员启用/停用工具；下一轮请求生效 |
 | `GET /api/ai/tool-receipts` | 管理员分页查询写操作确认回执，可按状态、工具、确认人和时间筛选 |
 | `GET /api/ai/tool-receipts/{id}` | 管理员查看回执参数、预览、三态结果、确认人与处置记录 |
@@ -322,6 +327,24 @@ data: {"message": "知识库检索失败，本轮仅使用通用对话。"}
 - 用户点赞/点踩写入 `ai.feedback`，管理员可将运行标记为 `ai.bad_cases` 候选并导出评测 YAML；正式 20/80 条基准集不被自动修改。
 - `ai.tasks` 把一轮对话的消息、工具回执和最终单号串在同一任务下；`ai.user_preferences` 只保存显式白名单偏好。
 - 同一条助手消息产生多个工具调用时，整次模型 usage 记在首个调用上，其余调用为 `null`，避免重复计数。
+
+## MCP 工具平台
+
+`POST /api/ai/mcp` 把现有 11 个工具通过 MCP Streamable HTTP 暴露给 Cursor、Claude Desktop、
+n8n 等客户端。协议层为手写 JSON-RPC 2.0，主支持 `2025-06-18`，兼容 `2025-03-26`；
+当前环境未安装官方 MCP Python SDK，因此没有新增运行时依赖。`initialize` 返回
+`Mcp-Session-Id`，后续请求必须回传；`GET` 不提供服务端 SSE 流并返回 405。
+
+所有请求（包括 `initialize`）都必须携带 `Authorization: Bearer <token>`，服务端复用
+NestJS `/auth/session` 解析角色与部门，工具继续透传当前用户凭据。`tools/list` 由注册表
+生成，按权限过滤并排除管理员停用的工具；`tools/call` 复用 `ToolRuntime`，只读工具直接
+执行，写工具首次只返回 `pending_confirmation` 和一次性 token，第二次把 token 放入
+`arguments.confirmation_token` 才执行，重复、过期、他人 token 与工具名不匹配都会被拒。
+
+审计沿用 `ai.tool_audit_logs`，新增 `source='mcp'` 与 `client` 字段；确认审计记录确认人、
+部门、回执与 `run_id`，审计写入失败不影响工具返回。默认关闭，需显式设置
+`AI_MCP_ENABLED=true` 并执行 `python -m app.db.init` 增量添加审计列；端点、客户端配置、
+演示脚本和限制见 [docs/mcp-server.md](../../docs/mcp-server.md)。
 
 ## 评估
 
