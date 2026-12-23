@@ -454,6 +454,66 @@ def initialize() -> None:
             CREATE INDEX IF NOT EXISTS confirmations_expires_idx
             ON ai.confirmations (expires_at)
         """)
+        # 写操作确认回执：确认人、三态结果与未知结果人工处置全部留痕。
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ai.tool_receipts (
+                id uuid PRIMARY KEY,
+                run_id text NOT NULL DEFAULT '',
+                thread_id text NOT NULL DEFAULT '',
+                idempotency_key text NOT NULL,
+                tool_name text NOT NULL,
+                action text NOT NULL DEFAULT '',
+                status text NOT NULL CHECK (
+                    status IN (
+                        'pending_confirmation', 'succeeded', 'failed',
+                        'unknown', 'cancelled', 'expired'
+                    )
+                ),
+                confirmed_by text NOT NULL DEFAULT '',
+                confirmed_by_name text NOT NULL DEFAULT '',
+                confirmed_role text NOT NULL DEFAULT '',
+                confirmed_at timestamptz,
+                params jsonb NOT NULL DEFAULT '{}',
+                preview jsonb NOT NULL DEFAULT '{}',
+                result jsonb,
+                error jsonb,
+                result_ref text NOT NULL DEFAULT '',
+                source_scope text NOT NULL DEFAULT '',
+                resolution text NOT NULL DEFAULT '',
+                resolved_by text NOT NULL DEFAULT '',
+                resolved_by_name text NOT NULL DEFAULT '',
+                resolved_at timestamptz,
+                resolution_note text NOT NULL DEFAULT '',
+                created_at timestamptz NOT NULL DEFAULT now(),
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )
+        """)
+        # 幂等键唯一保证同一确认意图只产生一条回执，并支持确认重放的快速回查。
+        connection.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS tool_receipts_idempotency_idx
+            ON ai.tool_receipts (idempotency_key)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS tool_receipts_created_idx
+            ON ai.tool_receipts (created_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS tool_receipts_status_created_idx
+            ON ai.tool_receipts (status, created_at DESC)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS tool_receipts_user_created_idx
+            ON ai.tool_receipts (confirmed_by, created_at DESC)
+        """)
+        # 管理员工具开关只保存显式停用状态，缺省行等价于启用。
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS ai.tool_settings (
+                tool_name text PRIMARY KEY,
+                enabled boolean NOT NULL DEFAULT true,
+                updated_by text NOT NULL DEFAULT '',
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )
+        """)
         # 多轮写操作草稿独立于聊天记忆，确保模型换轮或重启后仍能准确计算缺失项。
         connection.execute("""
             CREATE TABLE IF NOT EXISTS ai.write_drafts (
@@ -649,7 +709,7 @@ def initialize() -> None:
             ON ai.approval_notifications (notified_at DESC)
         """)
     print(
-        f"AI schema 初始化成功：17 张业务表，embedding=vector({dim})；"
+        f"AI schema 初始化成功：19 张业务表，embedding=vector({dim})；"
         "LangGraph 检查点表在服务启动时创建"
     )
 

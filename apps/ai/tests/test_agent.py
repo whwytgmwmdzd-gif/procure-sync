@@ -77,6 +77,7 @@ def test_tool_schema_is_generated_and_marks_permissions():
         "get_inventory_movements",
         "list_pending_approvals",
         "create_purchase_request_draft",
+        "decide_purchase_request",
     }
     assert registry["get_inventory"].read_only is True
     assert registry["create_purchase_request_draft"].confirm_required is True

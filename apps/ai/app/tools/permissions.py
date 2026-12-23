@@ -15,6 +15,9 @@ QUOTATION_READ = "quotation:read"
 INVOICE_READ = "invoice:read"
 PAYMENT_READ = "payment:read"
 APPROVAL_READ = "approval:read"
+# 审批写入单独授权，避免只有查看权限的账号通过模型触发通过或驳回。
+APPROVAL_APPROVE = "approval:approve"
+APPROVAL_REJECT = "approval:reject"
 KNOWLEDGE_VIEW = "knowledge:view"
 KNOWLEDGE_MANAGE = "knowledge:manage"
 
@@ -30,6 +33,8 @@ APPLICANT_PERMISSIONS = frozenset(
 # 审批员在申请人能力之外，额外允许查看待审批队列与采购执行进度。
 APPROVER_PERMISSIONS = APPLICANT_PERMISSIONS | {
     APPROVAL_READ,
+    APPROVAL_APPROVE,
+    APPROVAL_REJECT,
     ORDER_READ,
     QUOTATION_READ,
     INVOICE_READ,
@@ -67,8 +72,8 @@ NEST_PERMISSION_MAP: dict[str, str] = {
     "invoices:view": INVOICE_READ,
     "payments:view": PAYMENT_READ,
     "approvals:view": APPROVAL_READ,
-    "approvals:approve": APPROVAL_READ,
-    "approvals:reject": APPROVAL_READ,
+    "approvals:approve": APPROVAL_APPROVE,
+    "approvals:reject": APPROVAL_REJECT,
     "knowledge:view": KNOWLEDGE_VIEW,
     "knowledge:manage": KNOWLEDGE_MANAGE,
 }
@@ -83,10 +88,16 @@ def permissions_for_user(user: dict[str, Any] | None) -> frozenset[str]:
         raw = user.get("permissions")
         if not isinstance(raw, (list, tuple, set, frozenset)):
             return frozenset()
-        return frozenset(
-            NEST_PERMISSION_MAP[code]
-            for code in raw
-            if isinstance(code, str) and code in NEST_PERMISSION_MAP
-        )
+        granted: set[str] = set()
+        for code in raw:
+            if not isinstance(code, str):
+                continue
+            mapped = NEST_PERMISSION_MAP.get(code)
+            if mapped:
+                granted.add(mapped)
+            # 审批通过/驳回都隐含查看待办，兼容只配置动作权限的自定义角色。
+            if code.startswith("approvals:"):
+                granted.add(APPROVAL_READ)
+        return frozenset(granted)
     role = str(user.get("role") or "")
     return ROLE_PERMISSIONS.get(role, APPLICANT_PERMISSIONS)

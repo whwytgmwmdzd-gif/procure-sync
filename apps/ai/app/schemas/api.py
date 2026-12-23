@@ -325,6 +325,25 @@ class WriteDraftActiveActionRequest(BaseModel):
     )
 
 
+class ToolToggleRequest(BaseModel):
+    """管理员启停指定 AI 工具。"""
+
+    enabled: bool = Field(description="true 启用，false 停用；停用后运行时拒绝调用")
+
+
+class ReceiptResolveRequest(BaseModel):
+    """对结果未知的写操作回执做人工处置并留痕。"""
+
+    resolution: Literal["succeeded", "failed"] = Field(
+        description="人工核对后选择成功或失败",
+    )
+    note: str = Field(
+        default="",
+        max_length=500,
+        description="核对依据或处置说明，写入回执审计",
+    )
+
+
 class HealthResponse(BaseModel):
     """服务存活与外部依赖状态分别报告。"""
 

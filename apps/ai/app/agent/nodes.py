@@ -304,6 +304,12 @@ def _mock_intent(query: str) -> dict[str, Any]:
     """按现有演示规则解析用户意图，保持 20 条评估集行为不变。"""
     text = query.strip()
     request_no = REQUEST_NO_PATTERN.search(text)
+    # 只有同时出现单号和明确动作词时才生成审批草案，普通“审批到哪了”仍是查询。
+    approval_action = ""
+    if request_no and "通过" in text and not any(mark in text for mark in ("吗", "？", "?")):
+        approval_action = "approve"
+    elif request_no and "驳回" in text and not any(mark in text for mark in ("吗", "？", "?")):
+        approval_action = "reject"
     supplier_intent = "供应商" in text
     stock_intent = any(
         keyword in text
@@ -332,6 +338,7 @@ def _mock_intent(query: str) -> dict[str, Any]:
     return {
         "text": text,
         "request_no": request_no,
+        "approval_action": approval_action,
         "supplier_intent": supplier_intent,
         "stock_intent": stock_intent,
         "create_intent": create_intent,
@@ -367,6 +374,26 @@ def _mock_decide(
             return {
                 "final_text": content,
                 "answer_streamed": True,
+                "mock_stage": stage + 1,
+            }
+
+        if intent["request_no"] and intent["approval_action"]:
+            action = intent["approval_action"]
+            return {
+                "pending_tool_calls": [
+                    _mock_tool_call(
+                        "decide_purchase_request",
+                        {
+                            "request_no": intent["request_no"].group(0),
+                            "action": action,
+                            "comment": (
+                                "按用户要求驳回"
+                                if action == "reject"
+                                else "按用户要求审批通过"
+                            ),
+                        },
+                    )
+                ],
                 "mock_stage": stage + 1,
             }
 
@@ -516,6 +543,14 @@ def _mock_decide(
         emit(writer, "token", {"content": content})
         return {"final_text": content, "answer_streamed": True, "mock_stage": stage + 1}
 
+    if name == "decide_purchase_request":
+        if not result["ok"]:
+            content = _error_message(result, "生成审批草案失败。")
+        else:
+            content = "已生成审批草案，请核对后确认；确认前不会改变申请状态。"
+        emit(writer, "token", {"content": content})
+        return {"final_text": content, "answer_streamed": True, "mock_stage": stage + 1}
+
     content = "没有需要继续执行的工具，请补充问题后重试。"
     emit(writer, "token", {"content": content})
     return {"final_text": content, "answer_streamed": True, "mock_stage": stage + 1}
@@ -644,7 +679,7 @@ async def _model_decide(
     tool_schemas = [
         openai_schema(spec)
         for spec in runtime.tool_runtime.registry.values()
-        if spec.allowed(runtime.tool_context.permissions)
+        if spec.enabled and spec.allowed(runtime.tool_context.permissions)
     ]
     chat_messages = list(state.get("chat_messages") or [])
     collected: dict[str, Any] = {"content": "", "tool_calls": {}, "usage": None}
@@ -940,14 +975,76 @@ async def await_confirmation(state: AgentState, config: RunnableConfig) -> dict[
     return {"confirmation_decision": str(decision.get("decision") or "cancelled")}
 
 
+async def _execute_pending_write(runtime: GraphRuntime, pending: PendingWrite) -> dict[str, Any]:
+    """按确认凭证类型调用对应业务接口，屏蔽下划线前缀的内部回执字段。"""
+    payload = {
+        key: value
+        for key, value in pending.payload.items()
+        if not key.startswith("_")
+    }
+    if pending.tool_name == "decide_purchase_request":
+        request_id = str(payload.pop("requestId", "") or "")
+        action = str(payload.pop("action", "approve") or "approve")
+        if not request_id:
+            raise ValueError("审批确认缺少采购申请 ID")
+        suffix = "approve" if action == "approve" else "reject"
+        return await runtime.business.post(
+            f"/purchase-requests/{request_id}/{suffix}",
+            runtime.tool_context.authorization,
+            {"comment": payload.get("comment") or ""},
+        )
+    # 采购申请创建继续沿用既有幂等键，业务服务据此返回原单据。
+    if pending.idempotency_key:
+        payload["idempotencyKey"] = pending.idempotency_key
+    return await runtime.business.post(
+        "/purchase-requests",
+        runtime.tool_context.authorization,
+        payload,
+    )
+
+
+def _write_action_label(pending: PendingWrite) -> str:
+    """从待确认载荷读取面向用户的动作名称，缺失时回退为工具名。"""
+    return str(pending.payload.get("_receipt_label") or pending.tool_name)
+
+
+async def _mark_receipt(
+    runtime: GraphRuntime,
+    pending: PendingWrite,
+    status: str,
+    *,
+    result: Any = None,
+    error: Any = None,
+) -> None:
+    """确认回执落库失败只记日志，不能把已完成的业务写入误报成失败。"""
+    try:
+        await runtime.receipts.mark_decision(
+            idempotency_key=pending.idempotency_key,
+            status=status,
+            confirmed_by=runtime.tool_context.user_id,
+            confirmed_by_name=runtime.tool_context.user_name,
+            confirmed_role=runtime.tool_context.role,
+            result=result,
+            error=error,
+            result_ref=str((result or {}).get("requestNo") or "")
+            if isinstance(result, dict)
+            else "",
+        )
+    except Exception:
+        logger.warning("确认回执更新失败：trace_id=%s", pending.trace_id, exc_info=True)
+
+
 async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
-    """恢复执行后处理人工决定；批准时才真正调用 NestJS 创建申请。"""
+    """恢复执行后处理人工决定；批准时才真正调用 NestJS 业务接口。"""
     writer = get_stream_writer()
     node_event(writer, "apply_confirmation", "start")
     runtime = _runtime(config)
     decision = state.get("confirmation_decision")
+    pending: PendingWrite | None = runtime.pending_write
     if decision == "cancelled":
-        content = "已取消本次创建，草案不会写入系统。"
+        if pending is not None:
+            await _mark_receipt(runtime, pending, "cancelled")
+        content = "已取消本次操作，草案不会写入系统。"
         node_event(writer, "apply_confirmation", "end")
         return {
             "pending_confirmation": None,
@@ -957,6 +1054,13 @@ async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[
             "answer_streamed": False,
         }
     if decision != "approved":
+        if pending is not None:
+            await _mark_receipt(
+                runtime,
+                pending,
+                "expired",
+                error={"code": "confirmation_expired", "message": "确认凭证已失效"},
+            )
         content = "确认凭证不存在、已使用或已过期，请重新生成草案。"
         node_event(writer, "apply_confirmation", "end")
         return {
@@ -967,7 +1071,6 @@ async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[
             "answer_streamed": False,
         }
 
-    pending: PendingWrite | None = runtime.pending_write
     if pending is None:
         content = "确认凭证不存在、已使用或已过期，请重新生成草案。"
         node_event(writer, "apply_confirmation", "end")
@@ -980,14 +1083,36 @@ async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[
         }
 
     started = time.perf_counter()
-    # 幂等键随请求体下发，业务侧据此识别重放；它不属于业务载荷，不写入对话历史。
-    payload = dict(pending.payload)
-    if pending.idempotency_key:
-        payload["idempotencyKey"] = pending.idempotency_key
+    # 同一幂等键已有成功回执时直接返回原结果，避免网络重试造成重复审批或建单。
     try:
-        created = await runtime.business.post(
-            "/purchase-requests", runtime.tool_context.authorization, payload
+        existing = await runtime.receipts.find_by_idempotency_key(pending.idempotency_key)
+    except Exception:
+        existing = None
+        logger.warning("读取确认回执失败：trace_id=%s", pending.trace_id, exc_info=True)
+    if (
+        existing
+        and existing.get("status") == "succeeded"
+        and isinstance(existing.get("result"), dict)
+    ):
+        created = existing["result"]
+        status = str(created.get("status") or "draft")
+        label = REQUEST_STATUS_LABELS.get(status, status)
+        content = (
+            f"已完成{_write_action_label(pending)}"
+            f"（{created.get('requestNo') or pending.trace_id}，{label}）。"
         )
+        node_event(writer, "apply_confirmation", "end")
+        return {
+            "pending_confirmation": None,
+            "confirmation_status": "confirmed",
+            "confirmation_result": created,
+            "final_text": content,
+            "answer_streamed": False,
+            "stop_reason": "completed",
+        }
+
+    try:
+        created = await _execute_pending_write(runtime, pending)
         if not isinstance(created, dict):
             raise ValueError("业务接口返回结构不符合约定")
     except BusinessError as error:
@@ -997,10 +1122,16 @@ async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[
         ) >= 500
         status = "unknown" if unknown else "failed"
         content = (
-            "已提交创建请求，但业务服务响应超时，结果未知。"
+            f"已提交{_write_action_label(pending)}请求，但业务服务响应超时，结果未知。"
             "请稍后到采购申请列表核对，不要重复提交。"
             if unknown
             else error.message
+        )
+        await _mark_receipt(
+            runtime,
+            pending,
+            status,
+            error={"code": error.code, "message": error.message},
         )
         await record_trace(
             runtime.pool,  # type: ignore[arg-type]
@@ -1022,7 +1153,13 @@ async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[
         }
     except Exception:
         # 网络中断同样无法判断业务侧是否已提交，按未知处理而不是失败。
-        logger.exception("确认创建失败：trace_id=%s", pending.trace_id)
+        logger.exception("确认写入失败：trace_id=%s", pending.trace_id)
+        await _mark_receipt(
+            runtime,
+            pending,
+            "unknown",
+            error={"code": "write_unknown", "message": "确认写入结果未知"},
+        )
         await record_trace(
             runtime.pool,  # type: ignore[arg-type]
             trace_id=pending.trace_id,
@@ -1038,16 +1175,17 @@ async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[
             "confirmation_status": "unknown",
             "confirmation_error": {
                 "code": "write_unknown",
-                "message": "确认创建结果未知，请到采购申请列表核对。",
+                "message": "确认写入结果未知，请到业务列表核对。",
             },
             "final_text": (
-                "已提交创建请求，但连接中断，结果未知。"
+                "已提交业务请求，但连接中断，结果未知。"
                 "请稍后到采购申请列表核对，不要重复提交。"
             ),
             "answer_streamed": False,
             "stop_reason": "write_unknown",
         }
 
+    await _mark_receipt(runtime, pending, "succeeded", result=created)
     await record_trace(
         runtime.pool,  # type: ignore[arg-type]
         trace_id=pending.trace_id,
@@ -1058,7 +1196,10 @@ async def apply_confirmation(state: AgentState, config: RunnableConfig) -> dict[
     )
     status = str(created.get("status") or "draft")
     label = REQUEST_STATUS_LABELS.get(status, status)
-    content = f"已创建采购申请 {created.get('requestNo')}（{label}）。"
+    content = (
+        f"已完成{_write_action_label(pending)}"
+        f" {created.get('requestNo') or pending.trace_id}（{label}）。"
+    )
     node_event(writer, "apply_confirmation", "end")
     return {
         "pending_confirmation": None,

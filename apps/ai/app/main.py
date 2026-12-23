@@ -14,6 +14,8 @@ from app.db.connection import create_checkpoint_pool, create_pool
 from app.routers.api import router
 from app.services.confirmations import ConfirmationStore
 from app.services.conversations import ConversationStore
+from app.services.tool_receipts import ToolReceiptStore, configure_receipt_store
+from app.tools.settings import ToolSettingsStore, configure_tool_settings
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +36,11 @@ async def lifespan(application: FastAPI):
     )
     # 会话与消息持久化到 ai schema，前端刷新后可恢复并按登录账号隔离。
     application.state.conversations = ConversationStore(application.state.pool)
+    # 写操作确认回执与工具开关共享数据库，进程内缓存供图运行时读取。
+    application.state.receipt_store = ToolReceiptStore(application.state.pool)
+    application.state.tool_settings = ToolSettingsStore(application.state.pool)
+    configure_receipt_store(application.state.receipt_store)
+    configure_tool_settings(application.state.tool_settings)
     pool_opened = False
     try:
         # 数据库离线时仍允许服务启动，健康检查会明确报告 degraded。
@@ -43,6 +50,8 @@ async def lifespan(application: FastAPI):
         async with application.state.pool.connection() as connection:
             await connection.execute("CREATE SCHEMA IF NOT EXISTS ai")
         await application.state.checkpoint_pool.open()
+        # 建表初始化完成后读取管理员工具开关，缺表时保持默认全部启用。
+        await application.state.tool_settings.load()
         saver = AsyncPostgresSaver(application.state.checkpoint_pool)
         await saver.setup()
         application.state.checkpointer = saver

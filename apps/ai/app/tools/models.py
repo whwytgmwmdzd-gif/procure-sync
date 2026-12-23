@@ -193,3 +193,22 @@ class DraftRequest(BaseModel):
         max_length=500,
         description="申请备注或建单原因",
     )
+
+
+class DecideRequest(BaseModel):
+    """生成采购申请审批草案的参数；确认前不会调用审批接口。"""
+
+    request_no: str = Field(
+        min_length=1,
+        max_length=64,
+        description="待审批的采购申请单号，例如 PR-20261204103000-123",
+    )
+    action: str = Field(
+        pattern="^(approve|reject)$",
+        description="审批动作：approve 通过，reject 驳回",
+    )
+    comment: str | None = Field(
+        default=None,
+        max_length=500,
+        description="审批意见；驳回时必须填写具体原因",
+    )

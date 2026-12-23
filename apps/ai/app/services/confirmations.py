@@ -70,13 +70,14 @@ class ConfirmationStore:
         payload: dict[str, Any],
         preview: dict[str, Any],
         thread_id: str = "",
+        idempotency_key: str = "",
     ) -> tuple[str, float]:
         """签发一次性 token，返回 token 与过期时间戳。"""
         if not authorization:
             raise ValueError("写入操作缺少登录凭据，无法签发确认凭证")
         token = secrets.token_urlsafe(32)
         # 幂等键在签发时就固定，确认重试沿用同一个键，业务侧据此去重。
-        idempotency_key = uuid4().hex
+        idempotency_key = idempotency_key or uuid4().hex
         expires_at = time.time() + self.ttl_seconds
         if self.pool is not None:
             async with self.pool.connection() as connection:

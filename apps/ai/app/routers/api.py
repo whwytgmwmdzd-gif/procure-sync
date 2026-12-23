@@ -41,11 +41,13 @@ from app.schemas.api import (
     KnowledgeReviewRequest,
     KnowledgeRollbackRequest,
     PreferenceUpdate,
+    ReceiptResolveRequest,
     SearchRequest,
     SearchResponse,
     SupplierDraftCancelRequest,
     SupplierDraftConfirmRequest,
     SupplierDraftUpsertRequest,
+    ToolToggleRequest,
     WriteDraftActionRequest,
     WriteDraftActiveActionRequest,
     WriteDraftUpsertRequest,
@@ -96,6 +98,7 @@ from app.services.tasks import (
     recent_tasks,
     start_task,
 )
+from app.services.tool_receipts import ToolReceiptStore
 from app.services.traces import recent_traces, record_trace
 from app.services.write_drafts import (
     SupplierDraftStore,
@@ -103,11 +106,15 @@ from app.services.write_drafts import (
     confirmation_is_explicit,
 )
 from app.services.write_operations import get_operation
-from app.tools.handlers import failure
+from app.tools.handlers import HANDLERS, failure
 from app.tools.permissions import (
+    APPROVAL_APPROVE,
+    APPROVAL_REJECT,
     PURCHASE_REQUEST_CREATE,
     permissions_for_user,
 )
+from app.tools.registry import build_registry, openai_schema
+from app.tools.settings import get_tool_settings_store
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +154,8 @@ async def health(request: Request) -> dict:
             await connection.execute("SELECT 1 FROM ai.tool_traces LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.confirmations LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.write_drafts LIMIT 0")
+            await connection.execute("SELECT 1 FROM ai.tool_receipts LIMIT 0")
+            await connection.execute("SELECT 1 FROM ai.tool_settings LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.tasks LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.runs LIMIT 0")
             await connection.execute("SELECT 1 FROM ai.spans LIMIT 0")
@@ -190,6 +199,16 @@ def _verify_n8n_bridge(request: Request) -> None:
     provided = request.headers.get("x-bridge-token", "")
     if not expected or not provided or not secrets.compare_digest(expected, provided):
         raise HTTPException(401, "n8n 桥接鉴权失败")
+
+
+def _verify_legacy_write_bridge(request: Request) -> None:
+    """旧版多轮写草稿已下线，仅保留显式开关供迁移排障时临时恢复。"""
+    _verify_n8n_bridge(request)
+    if not request.app.state.settings.legacy_write_drafts_enabled:
+        raise HTTPException(
+            410,
+            "n8n 写草稿接口已下线，请改走主 Agent 的确认与回执链路。",
+        )
 
 
 @router.post("/notifications/approvals/filter")
@@ -471,7 +490,7 @@ async def _upsert_draft(
     items: list[dict[str, Any]],
 ) -> dict:
     """通用保存草稿入口，只保存状态，不触碰业务表。"""
-    _verify_n8n_bridge(request)
+    _verify_legacy_write_bridge(request)
     authorization = request.headers.get("authorization", "")
     user = await _write_draft_user(request, authorization)
     _check_write_permission(user, operation)
@@ -500,7 +519,7 @@ async def _confirm_draft(
     confirmation_text: str,
 ) -> dict:
     """通用确认入口，确认语句和当前用户权限均由服务端复核。"""
-    _verify_n8n_bridge(request)
+    _verify_legacy_write_bridge(request)
     if not confirmation_is_explicit(confirmation_text):
         return failure(
             "confirmation_required",
@@ -531,7 +550,7 @@ async def _cancel_draft(
     session_id: str,
 ) -> dict:
     """通用取消入口，只结束草稿，不触碰业务表。"""
-    _verify_n8n_bridge(request)
+    _verify_legacy_write_bridge(request)
     authorization = request.headers.get("authorization", "")
     user = await _write_draft_user(request, authorization)
     _check_write_permission(user, operation)
@@ -572,7 +591,7 @@ async def current_write_draft(
     session_id: str = Query(min_length=1, max_length=160),
 ) -> dict:
     """供 n8n 在分类前读取指定业务对象的活动草稿。"""
-    _verify_n8n_bridge(request)
+    _verify_legacy_write_bridge(request)
     spec = _write_spec(operation)
     authorization = request.headers.get("authorization", "")
     user = await _write_draft_user(request, authorization)
@@ -597,7 +616,7 @@ async def current_active_write_draft(
     session_id: str = Query(min_length=1, max_length=160),
 ) -> dict:
     """返回当前会话任意类型的活动草稿，供 n8n 直接进入写操作 Agent。"""
-    _verify_n8n_bridge(request)
+    _verify_legacy_write_bridge(request)
     authorization = request.headers.get("authorization", "")
     user = await _write_draft_user(request, authorization)
     try:
@@ -620,7 +639,7 @@ async def confirm_active_write_draft(
     request: Request,
 ) -> dict:
     """确认当前最新活动草稿，operation 由服务端解析而不是由模型填写。"""
-    _verify_n8n_bridge(request)
+    _verify_legacy_write_bridge(request)
     if not body.confirmation_text:
         return failure("confirmation_required", "确认时缺少用户原始消息。")
     authorization = request.headers.get("authorization", "")
@@ -645,7 +664,7 @@ async def cancel_active_write_draft(
     request: Request,
 ) -> dict:
     """取消当前最新活动草稿，operation 由服务端解析。"""
-    _verify_n8n_bridge(request)
+    _verify_legacy_write_bridge(request)
     authorization = request.headers.get("authorization", "")
     user = await _write_draft_user(request, authorization)
     try:
@@ -727,7 +746,7 @@ async def current_supplier_draft(
     session_id: str = Query(min_length=1, max_length=160),
 ) -> dict:
     """供 n8n 在分类前读取活动草稿，已有上下文时直接进入写操作 Agent。"""
-    _verify_n8n_bridge(request)
+    _verify_legacy_write_bridge(request)
     authorization = request.headers.get("authorization", "")
     user = await _write_draft_user(request, authorization)
     _check_write_permission(user, "supplier_batch_create")
@@ -1320,15 +1339,32 @@ async def _legacy_confirm(
     pending: Any,
     authorization: str,
     business: BusinessAPI,
+    user: dict[str, Any],
 ) -> dict:
     """未带检查点的旧凭证仍按原逻辑直接创建，保持接口向后兼容。"""
     started = time.perf_counter()
     # 旧凭证同样带上幂等键，升级后重试不会重复建单。
-    payload = dict(pending.payload)
+    payload = {
+        key: value
+        for key, value in dict(pending.payload).items()
+        if not key.startswith("_")
+    }
     if getattr(pending, "idempotency_key", ""):
-        payload["idempotencyKey"] = pending.idempotency_key
+        if pending.tool_name == "create_purchase_request_draft":
+            payload["idempotencyKey"] = pending.idempotency_key
     try:
-        created = await business.post("/purchase-requests", authorization, payload)
+        if pending.tool_name == "decide_purchase_request":
+            request_id = str(payload.get("requestId") or "")
+            action = str(payload.get("action") or "approve")
+            if not request_id:
+                raise BusinessError("invalid_arguments", "审批确认缺少采购申请 ID", 422)
+            created = await business.post(
+                f"/purchase-requests/{request_id}/{'approve' if action == 'approve' else 'reject'}",
+                authorization,
+                {"comment": payload.get("comment") or ""},
+            )
+        else:
+            created = await business.post("/purchase-requests", authorization, payload)
     except BusinessError as error:
         unknown = error.code in {"timeout", "business_unavailable"} or (
             error.status_code or 0
@@ -1340,6 +1376,13 @@ async def _legacy_confirm(
             arguments=pending.preview,
             status="confirm_unknown" if unknown else "confirm_failed",
             duration_ms=int((time.perf_counter() - started) * 1000),
+            error={"code": error.code, "message": error.message},
+        )
+        await _mark_legacy_receipt(
+            request,
+            pending,
+            user,
+            "unknown" if unknown else "failed",
             error={"code": error.code, "message": error.message},
         )
         if unknown:
@@ -1358,6 +1401,13 @@ async def _legacy_confirm(
             duration_ms=int((time.perf_counter() - started) * 1000),
             error={"code": "write_unknown", "message": "确认创建结果未知"},
         )
+        await _mark_legacy_receipt(
+            request,
+            pending,
+            user,
+            "unknown",
+            error={"code": "write_unknown", "message": "确认创建结果未知"},
+        )
         return failure(
             "write_unknown",
             "已提交创建请求但连接中断，结果未知，请到采购申请列表核对，不要重复提交。",
@@ -1371,7 +1421,36 @@ async def _legacy_confirm(
         status="confirmed",
         duration_ms=int((time.perf_counter() - started) * 1000),
     )
+    await _mark_legacy_receipt(request, pending, user, "succeeded", result=created)
     return {"ok": True, "data": {"request": created}, "error": None}
+
+
+async def _mark_legacy_receipt(
+    request: Request,
+    pending: Any,
+    user: dict[str, Any],
+    status: str,
+    *,
+    result: Any = None,
+    error: Any = None,
+) -> None:
+    """旧凭证直接创建路径同样回写确认回执，保证管理员工作台可见。"""
+    store: ToolReceiptStore = request.app.state.receipt_store
+    try:
+        await store.mark_decision(
+            idempotency_key=getattr(pending, "idempotency_key", ""),
+            status=status,
+            confirmed_by=str(user.get("id") or ""),
+            confirmed_by_name=str(user.get("displayName") or user.get("name") or ""),
+            confirmed_role=str(user.get("role") or ""),
+            result=result,
+            error=error,
+            result_ref=str((result or {}).get("requestNo") or "")
+            if isinstance(result, dict)
+            else "",
+        )
+    except Exception:
+        logger.warning("旧确认路径回执更新失败：trace_id=%s", pending.trace_id, exc_info=True)
 
 
 async def _resume_pending(
@@ -1491,12 +1570,29 @@ async def confirm(body: ConfirmRequest, request: Request) -> dict:
             else "登录状态校验失败，请稍后重试。"
         )
         return failure("confirmation_forbidden", message)
-    if PURCHASE_REQUEST_CREATE not in permissions_for_user(user):
-        return failure("forbidden_tool", "当前账号无权创建采购申请。")
+    required_permission = _confirmation_permission(pending)
+    if required_permission not in permissions_for_user(user):
+        await _mark_legacy_receipt(
+            request,
+            pending,
+            user,
+            "failed",
+            error={"code": "forbidden_tool", "message": "当前账号无权执行该确认操作"},
+        )
+        return failure("forbidden_tool", "当前账号无权执行该确认操作。")
+    if not get_tool_settings_store().is_enabled(pending.tool_name):
+        await _mark_legacy_receipt(
+            request,
+            pending,
+            user,
+            "failed",
+            error={"code": "tool_disabled", "message": "工具已被管理员停用"},
+        )
+        return failure("tool_disabled", "该工具已被管理员停用，请稍后再试。")
 
     # 旧版本签发的凭证没有 thread_id，继续走原来的直接创建路径。
     if not pending.thread_id:
-        return await _legacy_confirm(request, pending, authorization, business)
+        return await _legacy_confirm(request, pending, authorization, business, user)
     try:
         values = await _resume_pending(
             request, pending, authorization, user, business, "approved"
@@ -1514,7 +1610,7 @@ async def confirm(body: ConfirmRequest, request: Request) -> dict:
         )
     # 检查点不存在时仍按旧凭证创建，兼容升级前正在等待确认的会话。
     if values is None:
-        return await _legacy_confirm(request, pending, authorization, business)
+        return await _legacy_confirm(request, pending, authorization, business, user)
     status = values.get("confirmation_status")
     if status == "confirmed" and values.get("confirmation_result"):
         # 把真实单号回填到本轮任务，之后按工单号即可查到消息、回执与单据。
@@ -1543,6 +1639,14 @@ async def confirm(body: ConfirmRequest, request: Request) -> dict:
     return failure("confirmation_expired", "确认凭证不存在、已使用或已过期，请重新生成草案。")
 
 
+def _confirmation_permission(pending: Any) -> str:
+    """按确认凭证类型和审批动作解析二次校验所需权限。"""
+    if pending.tool_name == "decide_purchase_request":
+        action = str((pending.payload or {}).get("action") or "approve")
+        return APPROVAL_APPROVE if action == "approve" else APPROVAL_REJECT
+    return PURCHASE_REQUEST_CREATE
+
+
 @router.post("/cancel")
 async def cancel(body: CancelRequest, request: Request) -> dict:
     """取消待确认写入：消费 token 并恢复暂停的图，不触碰业务表。"""
@@ -1554,6 +1658,15 @@ async def cancel(body: CancelRequest, request: Request) -> dict:
         return failure("confirmation_forbidden", "确认凭证与当前登录账号不匹配。")
     if token_status == "expired" or pending is None:
         return failure("confirmation_expired", "确认凭证不存在、已使用或已过期。")
+    # 取消也要留下确认人审计；会话失效时仍允许取消，只是不记录姓名。
+    user: dict[str, Any] = {}
+    try:
+        business_for_user = BusinessAPI(
+            request.app.state.http, request.app.state.settings.api_base_url
+        )
+        user = await business_for_user.session(authorization)
+    except BusinessError:
+        user = {}
     if pending.thread_id:
         business = BusinessAPI(
             request.app.state.http, request.app.state.settings.api_base_url
@@ -1565,6 +1678,7 @@ async def cancel(body: CancelRequest, request: Request) -> dict:
             logger.warning("取消确认时恢复图失败：trace_id=%s", pending.trace_id, exc_info=True)
         # 取消后关闭本轮任务，避免一直停在等待确认状态。
         await close_thread_task(request.app.state.pool, pending.thread_id, "cancelled")
+    await _mark_legacy_receipt(request, pending, user, "cancelled")
     return {"ok": True, "data": {"cancelled": True}, "error": None}
 
 
@@ -1584,6 +1698,136 @@ async def tool_traces(
         return {"items": await recent_traces(request.app.state.pool, limit)}
     except (DatabaseError, PoolTimeout) as error:
         raise HTTPException(503, "AI 数据库不可用，请检查连接并执行初始化脚本") from error
+
+
+def _tool_catalog_item(spec: Any, enabled: bool) -> dict[str, Any]:
+    """把工具定义转换为管理员目录契约，参数 schema 与模型调用保持一致。"""
+    schema = openai_schema(spec)
+    return {
+        "name": spec.name,
+        "display": spec.display or spec.name,
+        "description": spec.description,
+        "params_schema": schema["function"]["parameters"],
+        "read_only": spec.read_only,
+        "write_type": "read" if spec.read_only else "write",
+        "confirm_required": spec.confirm_required,
+        "required_permissions": sorted(spec.required_permissions),
+        "source_scope": spec.source_scope,
+        "enabled": enabled,
+        "governance": spec.governance(),
+    }
+
+
+@router.get("/tools")
+async def tool_catalog(request: Request) -> dict:
+    """管理员工具清单：参数、读写类型、权限、治理策略与启用状态。"""
+    await _admin_user(request)
+    settings = request.app.state.settings
+    store = get_tool_settings_store()
+    registry = build_registry(HANDLERS, settings.tool_timeout_seconds)
+    items = [
+        _tool_catalog_item(spec, store.is_enabled(spec.name))
+        for spec in sorted(registry.values(), key=lambda item: item.name)
+    ]
+    return {"items": items, "total": len(items)}
+
+
+@router.put("/tools/{name}")
+async def update_tool(name: str, body: ToolToggleRequest, request: Request) -> dict:
+    """管理员启用或停用工具；停用后下一轮请求不再向模型公开。"""
+    user = await _admin_user(request)
+    settings = request.app.state.settings
+    registry = build_registry(HANDLERS, settings.tool_timeout_seconds)
+    spec = registry.get(name)
+    if spec is None:
+        raise HTTPException(404, f"工具『{name}』不存在")
+    try:
+        await get_tool_settings_store().set_enabled(
+            name,
+            body.enabled,
+            str(user.get("id") or ""),
+        )
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 工具开关数据库不可用") from error
+    return {"item": _tool_catalog_item(spec, body.enabled)}
+
+
+@router.get("/tool-receipts")
+async def list_tool_receipts(
+    request: Request,
+    status: str = Query(default="", max_length=32),
+    tool_name: str = Query(default="", max_length=64),
+    user_id: str = Query(default="", max_length=64),
+    from_: datetime | None = Query(default=None, alias="from"),
+    to: datetime | None = Query(default=None),
+    page: int = Query(default=1, ge=1, le=10000),
+    page_size: int = Query(default=20, ge=1, le=100),
+) -> dict:
+    """管理员分页查询写操作确认回执，支持状态、工具、用户和时间筛选。"""
+    await _admin_user(request)
+    if status and status not in {
+        "pending_confirmation",
+        "succeeded",
+        "failed",
+        "unknown",
+        "cancelled",
+        "expired",
+    }:
+        raise HTTPException(422, f"不支持的回执状态：{status}")
+    start, end = _normalized_time_range(from_, to, 7)
+    store: ToolReceiptStore = request.app.state.receipt_store
+    try:
+        return await store.list(
+            status=status,
+            tool_name=tool_name,
+            user_id=user_id,
+            start=start,
+            end=end,
+            page=page,
+            page_size=page_size,
+        )
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 回执数据库不可用") from error
+
+
+@router.get("/tool-receipts/{receipt_id}")
+async def tool_receipt_detail(receipt_id: str, request: Request) -> dict:
+    """管理员查看单条回执的参数、预览、三态结果与确认审计。"""
+    await _admin_user(request)
+    store: ToolReceiptStore = request.app.state.receipt_store
+    try:
+        item = await store.get(receipt_id)
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 回执数据库不可用") from error
+    if item is None:
+        raise HTTPException(404, "回执不存在")
+    return {"item": item}
+
+
+@router.post("/tool-receipts/{receipt_id}/resolve")
+async def resolve_tool_receipt(
+    receipt_id: str, body: ReceiptResolveRequest, request: Request
+) -> dict:
+    """对结果未知回执做人工确认或标记失败，二选一处置并记录管理员。"""
+    user = await _admin_user(request)
+    store: ToolReceiptStore = request.app.state.receipt_store
+    try:
+        outcome, item = await store.resolve_unknown(
+            receipt_id=receipt_id,
+            resolution=body.resolution,
+            note=body.note.strip(),
+            admin_id=str(user.get("id") or ""),
+            admin_name=str(user.get("displayName") or user.get("name") or ""),
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (DatabaseError, PoolTimeout) as error:
+        raise HTTPException(503, "AI 回执数据库不可用") from error
+    if outcome == "missing":
+        raise HTTPException(404, "回执不存在")
+    if outcome == "conflict":
+        raise HTTPException(409, "只有结果未知的回执可以人工处置")
+    return {"item": item}
 
 
 @router.get("/tasks")

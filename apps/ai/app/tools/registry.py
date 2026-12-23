@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from app.tools.models import (
+    DecideRequest,
     DraftRequest,
     InventoryMovementQuery,
     InventoryQuery,
@@ -46,15 +47,39 @@ class ToolSpec:
     confirm_required: bool
     # 调用该工具必须具备的权限点，默认空集表示无需额外授权。
     required_permissions: frozenset[str] = frozenset()
+    # 单个工具墙钟超时；读工具可重试，写工具必须由用户确认后才执行。
     timeout: float = 8.0
+    # 是否幂等决定运行时能否安全重试；只读查询默认可重试，写工具不可自动重试。
+    idempotent: bool = True
+    # 首次失败后允许的额外重试次数，0 表示不重试。
+    max_retries: int = 0
+    # 重试退避基数，使用指数退避；必须与整轮截止时间和工具超时共同约束。
+    retry_backoff_seconds: float = 0.0
+    # 连续失败达到该次数后短暂熔断，0 表示关闭熔断。
+    circuit_failure_threshold: int = 3
+    # 熔断后的自动恢复等待秒数，超过后允许一次试探调用。
+    circuit_reset_seconds: float = 30.0
     # 前端展示用中文短标签，避免把内部函数名直接暴露给用户。
     display: str = ""
     # 回执里的数据来源接口，便于回答标注出处、排查数据口径。
     source_scope: str = ""
+    # 管理员可在工具目录中临时停用工具；停用后不再向模型公开，执行层也会拒绝。
+    enabled: bool = True
 
     def allowed(self, permissions: frozenset[str]) -> bool:
         """权限集合覆盖工具要求时才向模型公开该工具。"""
         return self.required_permissions <= permissions
+
+    def governance(self) -> dict[str, Any]:
+        """返回工具目录展示的治理策略，字段名与前端契约保持一致。"""
+        return {
+            "timeout": self.timeout,
+            "idempotent": self.idempotent,
+            "max_retries": self.max_retries,
+            "retry_backoff_seconds": self.retry_backoff_seconds,
+            "circuit_failure_threshold": self.circuit_failure_threshold,
+            "circuit_reset_seconds": self.circuit_reset_seconds,
+        }
 
 
 def _inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
@@ -88,8 +113,33 @@ def openai_schema(spec: ToolSpec) -> dict[str, Any]:
     }
 
 
-def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str, ToolSpec]:
+def build_registry(
+    handlers: dict[str, ToolHandler],
+    timeout: float,
+    disabled: frozenset[str] = frozenset(),
+) -> dict[str, ToolSpec]:
     """集中装配工具，缺处理器时在启动阶段直接报错而不是运行期静默。"""
+    # 只读工具允许一次快速重试；连续超时/上游失败后熔断 30 秒，避免拖垮整轮对话。
+    read_policy = {
+        "idempotent": True,
+        "max_retries": 1,
+        "retry_backoff_seconds": 0.2,
+        "circuit_failure_threshold": 3,
+        "circuit_reset_seconds": 30.0,
+    }
+    # 写工具不自动重试；结果未知必须交还用户核对，熔断窗口也比读工具更长。
+    write_policy = {
+        "idempotent": False,
+        "max_retries": 0,
+        "retry_backoff_seconds": 0.0,
+        "circuit_failure_threshold": 3,
+        "circuit_reset_seconds": 60.0,
+    }
+
+    def spec_enabled(name: str) -> bool:
+        """管理员停用的工具仍保留定义，但不在本轮执行。"""
+        return name not in disabled
+
     specs = [
         ToolSpec(
             name="get_inventory",
@@ -107,6 +157,8 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             timeout=timeout,
             display="查询库存",
             source_scope="GET /inventory/summary",
+            enabled=spec_enabled("get_inventory"),
+            **read_policy,
         ),
         ToolSpec(
             name="list_suppliers",
@@ -122,6 +174,8 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             timeout=timeout,
             display="查询供应商",
             source_scope="GET /suppliers",
+            enabled=spec_enabled("list_suppliers"),
+            **read_policy,
         ),
         ToolSpec(
             name="get_purchase_request_status",
@@ -137,6 +191,8 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             timeout=timeout,
             display="查询申请状态",
             source_scope="GET /purchase-requests/by-no/{request_no}",
+            enabled=spec_enabled("get_purchase_request_status"),
+            **read_policy,
         ),
         ToolSpec(
             name="get_purchase_order_status",
@@ -153,6 +209,8 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             timeout=timeout,
             display="查询订单",
             source_scope="GET /orders",
+            enabled=spec_enabled("get_purchase_order_status"),
+            **read_policy,
         ),
         ToolSpec(
             name="get_quotation_comparison",
@@ -169,6 +227,8 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             timeout=timeout,
             display="查询报价比价",
             source_scope="GET /quotations",
+            enabled=spec_enabled("get_quotation_comparison"),
+            **read_policy,
         ),
         ToolSpec(
             name="get_invoice_status",
@@ -185,6 +245,8 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             timeout=timeout,
             display="查询发票",
             source_scope="GET /invoices",
+            enabled=spec_enabled("get_invoice_status"),
+            **read_policy,
         ),
         ToolSpec(
             name="get_payment_status",
@@ -201,6 +263,8 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             timeout=timeout,
             display="查询付款",
             source_scope="GET /payments",
+            enabled=spec_enabled("get_payment_status"),
+            **read_policy,
         ),
         ToolSpec(
             name="get_inventory_movements",
@@ -217,6 +281,8 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             timeout=timeout,
             display="查询库存流水",
             source_scope="GET /inventory/movements",
+            enabled=spec_enabled("get_inventory_movements"),
+            **read_policy,
         ),
         ToolSpec(
             name="list_pending_approvals",
@@ -232,6 +298,8 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             timeout=timeout,
             display="查询待审批",
             source_scope="GET /approvals/pending",
+            enabled=spec_enabled("list_pending_approvals"),
+            **read_policy,
         ),
         ToolSpec(
             name="create_purchase_request_draft",
@@ -248,6 +316,26 @@ def build_registry(handlers: dict[str, ToolHandler], timeout: float) -> dict[str
             timeout=timeout,
             display="生成采购申请草案",
             source_scope="POST /purchase-requests",
+            enabled=spec_enabled("create_purchase_request_draft"),
+            **write_policy,
+        ),
+        ToolSpec(
+            name="decide_purchase_request",
+            description=(
+                "对待审批的采购申请创建通过或驳回草案，不会直接审批。"
+                "必须提供 request_no 与 action；驳回时 comment 必填。"
+                "用户确认后由 /api/ai/confirm 调用业务审批接口并产出回执。"
+            ),
+            params_model=DecideRequest,
+            handler=handlers["decide_purchase_request"],
+            read_only=False,
+            confirm_required=True,
+            required_permissions=frozenset({APPROVAL_READ}),
+            timeout=timeout,
+            display="生成审批草案",
+            source_scope="POST /purchase-requests/{id}/approve|reject",
+            enabled=spec_enabled("decide_purchase_request"),
+            **write_policy,
         ),
     ]
     missing = [spec.name for spec in specs if spec.name not in handlers]

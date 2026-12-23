@@ -6,6 +6,7 @@ from urllib.parse import quote
 
 from app.services.business_api import BusinessAPI, BusinessError
 from app.tools.models import (
+    DecideRequest,
     DraftRequest,
     InventoryMovementQuery,
     InventoryQuery,
@@ -17,6 +18,7 @@ from app.tools.models import (
     RequestStatusQuery,
     SupplierQuery,
 )
+from app.tools.permissions import APPROVAL_APPROVE, APPROVAL_REJECT
 
 # 前端与模型共用的状态中文名，避免各处重复维护。
 REQUEST_STATUS_LABELS = {
@@ -75,6 +77,8 @@ class ToolContext:
     # 服务端已校验的用户标识与角色，仅用于审计和权限判断。
     user_id: str = ""
     role: str = ""
+    # 登录会话中的显示名，用于确认回执记录确认人。
+    user_name: str = ""
     # 权限集合在执行层再次校验，防止模型虚构未公开的工具名。
     permissions: frozenset[str] = frozenset()
     # 当前 LangGraph 会话线程，确认凭证用它恢复暂停的图。
@@ -628,7 +632,83 @@ async def create_purchase_request_draft(args: DraftRequest, context: ToolContext
         "total_amount": total_amount,
     }
     payload = {"title": title, "reason": reason, "items": payload_items}
+    # 回执元数据只供确认执行链路使用，下划线前缀字段不会转发给业务接口。
+    payload.update(
+        {
+            "_receipt_action": "create_purchase_request",
+            "_receipt_label": "创建采购申请",
+            "_source_scope": "POST /purchase-requests",
+        }
+    )
     # _write_payload 只供运行时暂存，不会作为工具结果回填给模型。
+    return success({"draft": preview, "_write_payload": payload})
+
+
+async def decide_purchase_request(
+    args: DecideRequest, context: ToolContext
+) -> dict[str, Any]:
+    """校验申请状态与审批权限后生成审批草案；真正审批留到用户确认之后。"""
+    request_no = args.request_no.strip()
+    action = args.action.strip()
+    comment = (args.comment or "").strip()
+    if action == "reject" and not comment:
+        return failure("invalid_arguments", "驳回采购申请时必须填写处理意见。")
+    required = APPROVAL_APPROVE if action == "approve" else APPROVAL_REJECT
+    if required not in context.permissions:
+        return failure(
+            "forbidden_tool",
+            "当前账号无审批权限，请使用具备审批通过或驳回权限的账号。",
+        )
+    try:
+        request = await context.business.get(
+            f"/purchase-requests/by-no/{quote(request_no, safe='')}",
+            context.authorization,
+        )
+    except BusinessError as error:
+        if error.code == "not_found":
+            return failure(
+                "request_not_found",
+                f"未找到采购申请『{request_no}』，请确认单号后再生成审批草案。",
+            )
+        raise
+
+    status = str(request.get("status") or "")
+    if status != "submitted":
+        label = REQUEST_STATUS_LABELS.get(status, status)
+        return failure(
+            "invalid_state",
+            f"采购申请 {request_no} 当前状态为『{label}』，只有待审批申请可以审批。",
+        )
+    applicant_id = str(request.get("applicantId") or "")
+    if applicant_id and applicant_id == context.user_id:
+        return failure("forbidden_tool", "申请人不能审批自己的采购申请。")
+
+    action_label = "审批通过" if action == "approve" else "驳回申请"
+    preview = {
+        "request_id": request.get("id"),
+        "request_no": request.get("requestNo") or request_no,
+        "title": request.get("title"),
+        "applicant": (request.get("applicant") or {}).get("displayName"),
+        "total_amount": _to_float(request.get("totalAmount")),
+        "status": status,
+        "status_label": REQUEST_STATUS_LABELS.get(status, status),
+        "action": action,
+        "action_label": action_label,
+        "comment": comment or ("审批通过" if action == "approve" else ""),
+    }
+    payload = {
+        "requestId": request.get("id"),
+        "requestNo": preview["request_no"],
+        "action": action,
+        "comment": preview["comment"],
+        "_receipt_action": f"{action}_purchase_request",
+        "_receipt_label": action_label,
+        "_source_scope": (
+            f"POST /purchase-requests/{{id}}/"
+            f"{'approve' if action == 'approve' else 'reject'}"
+        ),
+    }
+    # _write_payload 在签发确认凭证时暂存，不随工具结果返回给模型。
     return success({"draft": preview, "_write_payload": payload})
 
 
@@ -644,4 +724,5 @@ HANDLERS = {
     "get_inventory_movements": get_inventory_movements,
     "list_pending_approvals": list_pending_approvals,
     "create_purchase_request_draft": create_purchase_request_draft,
+    "decide_purchase_request": decide_purchase_request,
 }

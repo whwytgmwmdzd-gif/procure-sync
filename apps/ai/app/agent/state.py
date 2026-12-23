@@ -8,6 +8,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from app.config import Settings
 from app.services.confirmations import ConfirmationStore, PendingWrite
+from app.services.tool_receipts import ToolReceiptStore
 from app.tools.handlers import ToolContext
 from app.tools.runtime import ToolRuntime
 
@@ -93,5 +94,7 @@ class GraphRuntime:
     pending_write: PendingWrite | None = None
     # 单次运行观测采集器；只存在本次调用内存，不写入检查点。
     observer: Any = None
+    # 写操作确认回执仓库，确认与恢复两阶段共写同一条记录。
+    receipts: ToolReceiptStore | None = None
     # 供测试或扩展节点读取的附加信息，不参与序列化。
     extras: dict[str, Any] = field(default_factory=dict)

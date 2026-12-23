@@ -18,6 +18,7 @@ services:
       AI_LLM_PROVIDER: ${AI_LLM_PROVIDER:-openai_compat}
       # 聊天编排固定由 Python/LangGraph 承担，n8n 只负责审批通知。
       AI_AGENT_BACKEND: ${AI_AGENT_BACKEND:-python}
+      AI_LEGACY_WRITE_DRAFTS_ENABLED: ${AI_LEGACY_WRITE_DRAFTS_ENABLED:-false}
       AI_EMBEDDING_BASE_URL: ${N8N_AI_EMBEDDING_BASE_URL:-http://host.docker.internal:11434/v1}
       AI_EMBEDDING_API_KEY: ${AI_EMBEDDING_API_KEY:-}
       AI_EMBEDDING_MODEL: ${AI_EMBEDDING_MODEL:-}

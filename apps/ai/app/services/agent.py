@@ -91,12 +91,10 @@ async def stream_agent(
         # 观测与任务收尾需要明确停止原因，避免外层把超时误判为正常完成。
         yield event(
             "done",
-            {
-                "stop_reason": "timeout",
-                "tool_calls_used": 0,
-                "model_calls": 0,
-                "step_count": 0,
-            },
+            stop_reason="timeout",
+            tool_calls_used=0,
+            model_calls=0,
+            step_count=0,
         )
     except Exception:
         # 未预期异常只向客户端暴露稳定错误码，详细堆栈留在服务端日志。
