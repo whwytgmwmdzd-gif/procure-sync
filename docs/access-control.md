@@ -121,6 +121,9 @@
   FastAPI Agent 后端覆盖完整工具审计。
 - MCP 客户端经 `/api/ai/mcp` 调用的工具同样经过 `ToolRuntime`，审计 `source='mcp'` 并记录
   `client`；确认门禁的 `confirm_write` 也写入同一来源标记。详见 [docs/mcp-server.md](mcp-server.md)。
+- A2A 客户端经 `/api/ai/a2a` 委派的任务复用 LangGraph 与 `ToolRuntime`，审计
+  `source='a2a'` 并记录客户端名称；任务访问默认按创建者隔离，管理员或
+  `data:all-departments` 可跨账号查看。详见 [docs/a2a.md](a2a.md)。
 
 ### 保留策略
 

@@ -137,6 +137,11 @@ Linux/macOS 使用 `.venv/bin/python`。也可使用 `uv venv --python 3.11`、`
 | `AI_MCP_SESSION_TTL_SECONDS` | `1800`；MCP 进程内会话空闲有效期 |
 | `AI_MCP_MAX_SESSIONS` | `256`；MCP 进程内会话上限 |
 | `AI_MCP_ALLOWED_ORIGINS` | 空；MCP 浏览器 Origin 白名单，空时沿用 `AI_CORS_ORIGINS` |
+| `AI_A2A_ENABLED` | `true`；A2A Agent Card 与 JSON-RPC 端点总开关，Agent Card 公开只读、调用仍要求 Bearer |
+| `AI_A2A_PUBLIC_BASE_URL` | 空；Agent Card 对外基础地址，留空时按请求 Host 与 `X-Forwarded-*` 生成 |
+| `AI_A2A_TASK_TIMEOUT_SECONDS` | `90`；`message/send` 阻塞等待任务终态的上限，超时返回当前状态 |
+| `AI_A2A_MAX_MESSAGE_CHARS` | `8000`；单条 A2A 消息最大字符数 |
+| `AI_A2A_USE_KNOWLEDGE_BASE` | `true`；A2A 任务是否复用知识库检索，失败时降级为无引用问答 |
 | `AI_LEGACY_WRITE_DRAFTS_ENABLED` | `false`；n8n 旧多轮写草稿接口默认返回 410，仅迁移排障时临时开启 |
 | `AI_HANDOFF_AMOUNT_THRESHOLD` | `50000`，达到该金额建议转采购员复核；0 关闭金额条件 |
 | `VITE_AI_BASE_URL` | 本地前端默认 `http://localhost:8000`；Compose 默认 `/` 走 Nginx 同源代理，属于构建时配置 |
@@ -345,6 +350,17 @@ NestJS `/auth/session` 解析角色与部门，工具继续透传当前用户凭
 部门、回执与 `run_id`，审计写入失败不影响工具返回。默认关闭，需显式设置
 `AI_MCP_ENABLED=true` 并执行 `python -m app.db.init` 增量添加审计列；端点、客户端配置、
 演示脚本和限制见 [docs/mcp-server.md](../../docs/mcp-server.md)。
+
+## A2A Agent 互操作
+
+`GET /.well-known/agent-card.json`（兼容别名 `/.well-known/agent.json`）公开只读 Agent Card，
+`POST /api/ai/a2a` 提供 A2A `0.3.0` JSON-RPC：`message/send`、`message/stream`、
+`tasks/get`、`tasks/cancel` 与 `tasks/resubscribe`。任务由现有 LangGraph Agent 执行，
+复用 Bearer 会话解析、部门隔离、工具权限、写操作确认与 `ai.tool_audit_logs`（`source=a2a`）；
+任务与事件持久化在 `ai.a2a_tasks` / `ai.a2a_task_events`，由 `python -m app.db.init` 幂等创建。
+写工具草案使任务进入 `input-required`，A2A 不提供确认方法，需到 Web 界面确认。
+离线演示脚本 `scripts/a2a_demo.py` 模拟“采购审批助手 Agent”完成 Card 发现、任务委派与
+轮询/SSE 验收；规范版本、状态机、curl、演示用法与限制见 [docs/a2a.md](../../docs/a2a.md)。
 
 ## 评估
 

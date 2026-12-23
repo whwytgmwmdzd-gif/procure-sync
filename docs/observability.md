@@ -8,6 +8,8 @@
 ## 数据模型
 
 所有观测表都位于 `ai` schema，由 `python -m app.db.init` 幂等创建，不参与 Prisma 迁移。
+`ai.a2a_tasks` 任务执行时把 A2A task id 作为 `run_id`、`a2a:<task id>` 作为
+`thread_id`，因此外部 Agent 委派的任务仍可在本页按运行追溯。
 
 | 表 | 作用 | 关键字段与约束 |
 | --- | --- | --- |

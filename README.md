@@ -224,7 +224,7 @@ Linux/macOS 将 `.venv\Scripts\python` 换成 `.venv/bin/python`。根目录 `pn
 
 聊天链路固定使用 Python/LangGraph（`AI_AGENT_BACKEND=python`）。n8n 只保留一个已启用的「采购审批待办通知」工作流：每 30 分钟查询待审批，通过 `ai.approval_notifications` 去重后发送到 `N8N_NOTIFY_WEBHOOK_URL`；原聊天工作流已归档到 `n8n/workflows/archive/`，不再参与对话。配置和手动验证命令见 [docs/n8n.md](docs/n8n.md)。
 
-知识库文档已接入生命周期、不可变版本快照、审计事件、检索阶段权限过滤和管理页面；状态机、权限矩阵、迁移/回滚与已知限制见 [docs/kb-governance.md](docs/kb-governance.md)。LangGraph 负责编排、状态和人工确认恢复，检查点只写 `ai` schema；采购数据仍只能通过 NestJS HTTP 接口读取。图结构、状态字段、检查点表、`interrupt/resume` 和未完成项见 [docs/langgraph-agent.md](docs/langgraph-agent.md)。工具超时/重试/熔断、写操作确认执行、`ai.tool_receipts` 三态回执、管理 API 与页面入口见 [docs/tool-platform.md](docs/tool-platform.md)。
+知识库文档已接入生命周期、不可变版本快照、审计事件、检索阶段权限过滤和管理页面；状态机、权限矩阵、迁移/回滚与已知限制见 [docs/kb-governance.md](docs/kb-governance.md)。LangGraph 负责编排、状态和人工确认恢复，检查点只写 `ai` schema；采购数据仍只能通过 NestJS HTTP 接口读取。图结构、状态字段、检查点表、`interrupt/resume` 和未完成项见 [docs/langgraph-agent.md](docs/langgraph-agent.md)。工具超时/重试/熔断、写操作确认执行、`ai.tool_receipts` 三态回执、管理 API 与页面入口见 [docs/tool-platform.md](docs/tool-platform.md)。A2A `0.3.0` Agent Card、JSON-RPC 任务委派、SSE、权限复用与双 Agent 演示见 [docs/a2a.md](docs/a2a.md)。
 
 ### 双账号验收
 

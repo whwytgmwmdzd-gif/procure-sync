@@ -186,3 +186,30 @@ health 实际返回 HTTP 200：
 - mock 演示脚本 `scripts/mcp_demo.py` 在临时端口启动 mock 业务与临时 MCP 实例：`tools/list` 返回 11 个工具，库存与供应商工具成功；写工具首次草案未落库，确认后 mock 业务写入 1 次并返回 `PR-MCP-DEMO-001`；重放 token 返回 `confirmation_expired`；5 条审计全部 `source=mcp`，`ok=true`、`audit_ok=true`、退出码 0。
 - 验证：`ruff check .` 通过；`pytest` 为 `147 passed, 7 skipped`（新增 MCP 9 项）；20 条 mock 评估 `20/20`；hash-v1 检索 Recall@3/5、MRR、nDCG@5 分别为 0.4313/0.4313/0.4313/0.4281，四项 0.40 阈值通过；三套 `docker compose config --quiet` 通过；临时 PostgreSQL 库连续执行两次 `python -m app.db.init` 均成功，验证 `tool_audit_logs.source/client` 与 `tool_audit_source_created_idx` 后删除临时库。
 - 未验证：未重启运行中的 8000 AI 服务，未在 Cursor / Claude Desktop 真实界面完成连接与工具调用；live 模式真实写库确认需部署后使用受控账号执行；管理页暂未展示 `source/client` 列。
+
+## A2A Agent 互操作闭环（2026-12-23）
+
+- 采用 A2A `0.3.0`：Agent Card 位于 `GET /.well-known/agent-card.json`（兼容别名
+  `/.well-known/agent.json`），JSON-RPC 位于 `POST /api/ai/a2a`，实现 `message/send`、
+  `message/stream`、`tasks/get`、`tasks/cancel` 与 `tasks/resubscribe`。
+- 新增 `app/a2a/` 协议层、Card 生成、任务仓储、进程内事件总线、后台执行器与路由；
+  `ai.a2a_tasks` / `ai.a2a_task_events` 由 `python -m app.db.init` 幂等创建，任务状态、消息、
+  产物、事件序号与时间完整落库，终态任务不能被迟到事件覆盖。
+- 执行复用现有 `stream_agent`（LangGraph、工具、RAG）与 NestJS `/auth/session` 鉴权；工具
+  审计写入 `ai.tool_audit_logs` 并标记 `source='a2a'`、`client`，任务以 `run_id`/`thread_id`
+  串联 `ai.runs`。任务默认仅创建者可见，管理员或 `data:all-departments` 可跨账号查看；
+  未认证 401 `-32010`、越权 403 `-32011`、未知任务 `-32001`、未知方法 `-32601`。
+- 写工具草案使任务进入 `input-required`，一次性确认 token 从任务、产物与 SSE 中剥离；
+  A2A 不提供确认方法，需到 Web 界面确认，避免外部 Agent 绕过人工门禁。
+- 演示脚本 `scripts/a2a_demo.py` 默认在随机端口启动隔离实例（mock Agent + 内存任务 + 假
+  NestJS 业务），两种模式均实测通过：`message/send` + `tasks/get` 轮询和 `message/stream`
+  SSE 都从 `working` 到 `completed`，产物包含 `执行提示`（明确标注 mock）、`get_inventory`
+  的 `工具结果 · 查询库存` 与 `助手回复`「抗磨液压油：结存 1桶，安全库存 10桶，建议申请
+  9桶」，退出码 0。
+- 验证：`ruff check app tests scripts` 通过；`pytest` 为 `159 passed, 8 skipped`（新增 A2A
+  12 项）；真实数据库单测 `test_a2a_task_persistence_and_event_replay` 在连续两次
+  `initialize()` 后 `1 passed`；20 条 mock 评估 `20/20`；hash-v1 检索
+  Recall@3/5、MRR、nDCG@5 为 `0.4313/0.4313/0.4313/0.4281`，四项 0.40 阈值通过；
+  `docker compose config --quiet` 通过。
+- 未验证：未重启运行中的 8000 AI 服务（该实例仍是旧代码，未加载 A2A）；真实模型委派、
+  真实数据库与跨实例 SSE、浏览器型 A2A 客户端、push notification 与多跳编排未做验收。
